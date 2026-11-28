@@ -1,0 +1,26 @@
+# OSV-Scanner reads this file from the scanned lockfile's directory (security.yml scans
+# ./Cargo.lock). Each ignore expires; re-check the dependency chain before extending it.
+#
+# zvariant, zvariant_derive and zbus_names 4.x/5.x are flagged unmaintained (informational,
+# no known vulnerability, no patched release). They come in only through zbus 5.19:
+#   ksni 0.3.8 (tray, Linux)                          -> zbus 5 -> zvariant / zbus_names
+#   eframe 0.37 "accesskit" -> egui-winit -> accesskit_winit 0.34 -> accesskit_unix 0.24
+#     -> atspi 0.29 / atspi-common 0.13 (screen-reader bridge) -> zbus 5 -> zvariant / zbus_names
+# ksni 0.3.8 and accesskit_unix 0.24.1 are the latest releases, so no upgrade removes them;
+# dropping accesskit would remove screen-reader support. notify-rust already uses zbus 6 (no
+# zvariant 5); rfd pulls in no zbus.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2027-02-27
+reason = "zvariant 5.15.1 is unmaintained (no vulnerability). It is pulled in transitively via zbus 5 by ksni 0.3.8 (Linux tray) and eframe accesskit -> accesskit_unix 0.24 -> atspi 0.29. Both are at their latest releases, so there is no drop-in replacement yet. Accepted until upstream moves to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2027-02-27
+reason = "zbus_names 4.3.5 is unmaintained (no vulnerability). It is pulled in transitively via zbus 5 by ksni 0.3.8 (Linux tray) and eframe accesskit -> accesskit_unix 0.24 -> atspi 0.29. Both are at their latest releases, so there is no drop-in replacement yet. Accepted until upstream moves to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2027-02-27
+reason = "zvariant_derive 5.15.1 is unmaintained (no vulnerability). It is a proc-macro of zvariant 5, pulled in transitively via zbus 5 by ksni 0.3.8 (Linux tray) and eframe accesskit -> accesskit_unix 0.24 -> atspi 0.29. Both are at their latest releases, so there is no drop-in replacement yet. Accepted until upstream moves to zbus 6."
