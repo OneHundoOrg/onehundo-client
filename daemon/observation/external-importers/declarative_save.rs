@@ -71,7 +71,7 @@ fn read_bounded_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> 
 
 fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
     let clean = hex.trim();
-    if clean.len() % 2 != 0 || clean.is_empty() {
+    if !clean.len().is_multiple_of(2) || clean.is_empty() {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 2);

@@ -194,7 +194,7 @@ mod linux_tray {
     fn decode_sni_icon(png_bytes: &[u8]) -> Option<ksni::Icon> {
         let icon = eframe::icon_data::from_png_bytes(png_bytes).ok()?;
         let mut data = icon.rgba;
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px.rotate_right(1); // RGBA -> ARGB network order expected by StatusNotifierItem
         }
         Some(ksni::Icon {

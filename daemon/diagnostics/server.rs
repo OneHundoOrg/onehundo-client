@@ -195,6 +195,7 @@ fn host_allowed(host: &str, bound: SocketAddr) -> bool {
 /// - `Origin`, when sent (browsers always send it on cross-origin and on POST), must be exactly
 ///   `http://<allowed host>:<bound port>`: another site, another local port, or `null` is refused.
 /// - `Sec-Fetch-Site: cross-site` is refused outright.
+///
 /// CLI clients (`onehundo-desktop`, curl) send `Host` and no `Origin`, and are unaffected.
 pub fn local_request_allowed(head: &str, bound: SocketAddr) -> Result<(), &'static str> {
     let host = header_value(head, "host").ok_or("missing Host header")?;

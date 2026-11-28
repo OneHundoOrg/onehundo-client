@@ -41,6 +41,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// Per-game pack metadata for observation imports:
+/// `canonical_game_id -> (game title, canonical_achievement_id -> (title, description))`.
+type ImportPackMeta = HashMap<String, (String, HashMap<String, (String, String)>)>;
+
 pub struct DaemonEngine {
     pub config: DaemonConfig,
     pub credentials: Mutex<Credentials>,
@@ -356,6 +360,9 @@ impl DaemonEngine {
         self.sessions.lock().unwrap().set_mode(session_id, mode)
     }
 
+    // Public API used across the daemon and integration tests; a parameter struct
+    // would change that contract for no behavioural gain.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_session(
         &self,
         session_id: String,
@@ -876,7 +883,7 @@ impl DaemonEngine {
             let mut db = self.db.lock().unwrap();
             import_observation_path_with_options(&mut db, path, Some(&packs_guard), &opts)?
         };
-        let pack_meta: HashMap<String, (String, HashMap<String, (String, String)>)> = summary
+        let pack_meta: ImportPackMeta = summary
             .records
             .iter()
             .filter_map(|rec| {
@@ -2215,12 +2222,7 @@ pub fn resolve_pack_watch_dirs_with_home(
     packs: &PackRegistry,
     home_override: Option<&Path>,
 ) -> Vec<WatchedObservationDir> {
-    let current_os = match std::env::consts::OS {
-        "linux" => "linux",
-        "windows" => "windows",
-        "macos" => "macos",
-        other => other,
-    };
+    let current_os = std::env::consts::OS;
     let has_longshot_pack = packs.get(LONGSHOT_PACK_GAME_ID).is_some();
     let mut resolved_order: Vec<PathBuf> = Vec::new();
     let mut owners: HashMap<PathBuf, Option<String>> = HashMap::new();
@@ -2339,11 +2341,13 @@ mod tests {
     fn process_detection_notifies_once_per_session_and_rearms_after_exit() {
         let dir = test_engine_dir("proc_notify");
         let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
-        let mut cfg = DaemonConfig::default();
-        cfg.config_dir = dir.join("cfg");
-        cfg.data_dir = dir.join("data");
-        cfg.packs_dirs = vec![packs_dir];
-        cfg.notifications_enabled = false;
+        let cfg = DaemonConfig {
+            config_dir: dir.join("cfg"),
+            data_dir: dir.join("data"),
+            packs_dirs: vec![packs_dir],
+            notifications_enabled: false,
+            ..Default::default()
+        };
 
         let engine = DaemonEngine::initialize(cfg).expect("init");
 
@@ -2386,11 +2390,13 @@ mod tests {
     #[test]
     fn pause_tracking_gates_unlocks_and_process_notifications() {
         let dir = test_engine_dir("pause_gate");
-        let mut cfg = DaemonConfig::default();
-        cfg.config_dir = dir.join("cfg");
-        cfg.data_dir = dir.join("data");
-        cfg.packs_dirs = vec![];
-        cfg.notifications_enabled = false;
+        let cfg = DaemonConfig {
+            config_dir: dir.join("cfg"),
+            data_dir: dir.join("data"),
+            packs_dirs: vec![],
+            notifications_enabled: false,
+            ..Default::default()
+        };
 
         let engine = DaemonEngine::initialize(cfg).expect("init");
         engine.set_tracking_paused(true);

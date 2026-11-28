@@ -33,12 +33,7 @@ pub fn format_edition_or_pack(pack: &LoadedPack) -> String {
 }
 
 fn current_os_label() -> &'static str {
-    match std::env::consts::OS {
-        "linux" => "linux",
-        "windows" => "windows",
-        "macos" => "macos",
-        other => other,
-    }
+    std::env::consts::OS
 }
 
 fn is_wrapper_binary(name: &str) -> bool {
@@ -929,7 +924,7 @@ pub fn match_running_processes(
         }
         if !proc_info.comm.is_empty()
             && !is_ignored_system_binary(&proc_info.comm)
-            && !exec_candidates.iter().any(|c| *c == proc_info.comm.as_str())
+            && !exec_candidates.contains(&proc_info.comm.as_str())
         {
             exec_candidates.push(proc_info.comm.as_str());
         }

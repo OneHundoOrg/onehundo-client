@@ -120,11 +120,7 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, String> {
 
 fn decode_chunked(mut s: &str) -> Result<String, String> {
     let mut out = String::new();
-    loop {
-        let (len_line, rest) = match s.split_once("\r\n") {
-            Some(pair) => pair,
-            None => break,
-        };
+    while let Some((len_line, rest)) = s.split_once("\r\n") {
         let hex = len_line.split(';').next().unwrap_or("").trim();
         let len = usize::from_str_radix(hex, 16)
             .map_err(|_| format!("invalid chunked hex length '{}'", hex))?;

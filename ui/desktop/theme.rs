@@ -239,9 +239,7 @@ pub fn toggle_switch(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
     let painter = ui.painter();
     // On is inverse ink, like any selected item (DESIGN.md §2); never Gilt.
     let track_fill = if *value { INK } else { SURFACE_2 };
-    let border_col = if resp.hovered() {
-        INK
-    } else if *value {
+    let border_col = if resp.hovered() || *value {
         INK
     } else {
         LINE_STRONG

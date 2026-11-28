@@ -41,6 +41,9 @@ impl SessionManager {
         }
     }
 
+    // Public API used by the engine and integration tests; a parameter struct would
+    // change that contract for no behavioural gain.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_session(
         &mut self,
         session_id: String,

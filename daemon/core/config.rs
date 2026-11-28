@@ -222,8 +222,10 @@ impl Default for DaemonConfig {
 /// Configuration defaults tailored for interactive `onehundo-desktop` GUI / AppImage launches:
 /// includes bundled AppDir packs and defaults `platform_url` to `https://onehundo.org` unless overridden.
 pub fn desktop_default_config() -> DaemonConfig {
-    let mut cfg = DaemonConfig::default();
-    cfg.packs_dirs = default_packs_dirs();
+    let mut cfg = DaemonConfig {
+        packs_dirs: default_packs_dirs(),
+        ..Default::default()
+    };
     if cfg.platform_url.is_none() && env::var_os("ONEHUNDO_PLATFORM_URL").is_none() {
         cfg.platform_url = Some("https://onehundo.org".to_string());
     }
@@ -306,9 +308,11 @@ pub fn load_or_init_config(config_dir: &Path) -> Result<DaemonConfig, String> {
         cfg.config_dir = config_dir.to_path_buf();
         Ok(cfg)
     } else {
-        let mut cfg = DaemonConfig::default();
-        cfg.device_uuid = generate_uuid_v4();
-        cfg.config_dir = config_dir.to_path_buf();
+        let cfg = DaemonConfig {
+            device_uuid: generate_uuid_v4(),
+            config_dir: config_dir.to_path_buf(),
+            ..Default::default()
+        };
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
         write_secret_file(&cfg_path, json.as_bytes())
             .map_err(|e| format!("failed to write config '{}': {}", cfg_path.display(), e))?;

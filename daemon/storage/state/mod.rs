@@ -41,6 +41,8 @@ pub struct EncoreRunRecord {
 
 /// Update materialized stat state inside an active SQLite transaction.
 /// SPECTATOR mode NEVER mutates persistent player progression.
+// One argument per journal column; public API used by the engine, importers and tests.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_stat_update_tx(
     tx: &Transaction<'_>,
     canonical_game_id: &str,
@@ -118,7 +120,9 @@ pub fn apply_stat_update_tx(
 /// - SPECTATOR: NEVER mutates `trophy_state` or `encore_runs`. Returns `Ok(false)`.
 /// - STANDARD: Preserves `first_unlocked_at` forever (`INSERT OR IGNORE`). Returns `Ok(true)` only on first unlock.
 /// - ENCORE: Preserves historical `first_unlocked_at` (never overwrites `STANDARD` nor previous `ENCORE` first unlock),
-///           increments `replay_count`, and logs each replay run separately in `encore_runs`.
+///   increments `replay_count`, and logs each replay run separately in `encore_runs`.
+// Carries all four orthogonal dimensions explicitly (AGENTS.md §4); public API used by tests.
+#[allow(clippy::too_many_arguments)]
 pub fn record_trophy_unlock_tx(
     tx: &Transaction<'_>,
     canonical_game_id: &str,

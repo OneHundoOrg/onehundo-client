@@ -211,15 +211,11 @@ fn dynamic_trees(reader: &mut BitReader<'_>) -> Result<(HuffmanTree, HuffmanTree
             }
             17 => {
                 let repeat = reader.read_bits(3)? as usize + 3;
-                for _ in 0..repeat {
-                    lengths.push(0);
-                }
+                lengths.extend(std::iter::repeat_n(0, repeat));
             }
             18 => {
                 let repeat = reader.read_bits(7)? as usize + 11;
-                for _ in 0..repeat {
-                    lengths.push(0);
-                }
+                lengths.extend(std::iter::repeat_n(0, repeat));
             }
             _ => return Err(DeflateError("invalid code-length symbol".into())),
         }

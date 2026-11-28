@@ -189,6 +189,9 @@ impl NotificationManager {
         Self::ensure_cached_icon_in_dir(&dir, kind).ok()
     }
 
+    // Notification metadata mirrors the unlock record field by field; shared by
+    // `notify_unlock` and `notify_test_sync`.
+    #[allow(clippy::too_many_arguments)]
     fn build_unlock_event(
         kind: &str,
         canonical_game_id: &str,
@@ -250,6 +253,8 @@ impl NotificationManager {
         self.push_and_dispatch_async_report(ev)
     }
 
+    // Notification metadata mirrors the unlock record field by field; public API used by tests.
+    #[allow(clippy::too_many_arguments)]
     pub fn notify_unlock(
         &self,
         canonical_game_id: &str,
@@ -274,6 +279,8 @@ impl NotificationManager {
         self.push_and_dispatch(ev);
     }
 
+    // Notification metadata mirrors the unlock record field by field; public API used by tests.
+    #[allow(clippy::too_many_arguments)]
     pub fn notify_test_sync(
         &self,
         canonical_game_id: &str,

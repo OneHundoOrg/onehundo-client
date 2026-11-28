@@ -216,7 +216,7 @@ pub fn parse_longshot_save_bytes(bytes: &[u8]) -> Result<ParsedLongshotSave, Str
         ));
     }
     let data_off = read_u32_le(bytes, 8).ok_or("missing Longshot data_off")? as usize;
-    if data_off < HEADER_BYTES || data_off % 8 != 0 || data_off > bytes.len() {
+    if data_off < HEADER_BYTES || !data_off.is_multiple_of(8) || data_off > bytes.len() {
         return Err(format!(
             "invalid Longshot data_off {} for {} byte save",
             data_off,

@@ -357,6 +357,8 @@ impl MemoryArenaEvaluatorState {
 
     /// Equivalent to `rc_client_do_frame`: steps Plane A evaluation for one guest memory frame.
     /// Explicitly detects sequence gaps and `FRAME_GAP` signals — never silently drops frames.
+    // Mirrors `rc_client_do_frame` inputs and is public API for the SHM loop and tests.
+    #[allow(clippy::too_many_arguments)]
     pub fn step_frame(
         &mut self,
         conn: &mut Connection,
@@ -644,7 +646,7 @@ impl MemoryArenaEvaluatorState {
         }
 
         // Periodically checkpoint Plane A evaluation progress every 60 frames
-        if self.frames_evaluated % 60 == 0 {
+        if self.frames_evaluated.is_multiple_of(60) {
             if let Ok(json) = self.serialize_progress() {
                 let _ = save_plane_a_progress_state(
                     conn,
@@ -734,6 +736,8 @@ struct GroupEvalResult {
     reset_fired: bool,
 }
 
+// Flat operand description as stored on the condition (lhs/rhs share this helper).
+#[allow(clippy::too_many_arguments)]
 fn read_operand(
     op_key: &str,
     op_type: &str,
@@ -831,13 +835,10 @@ fn eval_condition_group(
             }
         };
 
-        let rhs_type = cond.rhs_type.as_deref().unwrap_or_else(|| {
-            if cond.compare_delta {
-                "delta"
-            } else {
-                "const"
-            }
-        });
+        let rhs_type = cond
+            .rhs_type
+            .as_deref()
+            .unwrap_or(if cond.compare_delta { "delta" } else { "const" });
         let rhs_region = cond.rhs_region_id.unwrap_or(cond.region_id);
         let rhs_addr = cond.rhs_address.as_deref().unwrap_or(&cond.address);
         let rhs_size = cond.rhs_size.as_deref().unwrap_or(&cond.size);

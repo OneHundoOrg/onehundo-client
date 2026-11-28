@@ -209,6 +209,7 @@ impl PackRegistry {
     /// 8. executable
     /// 9. save_path_glob
     /// 100. canonical_game_id fallback
+    ///
     /// Exact region/OS/launcher matches receive tie-breaker priority over wildcard matchers.
     pub fn match_pack(&self, query: &MatchQuery) -> Option<(&LoadedPack, PackMatchResult)> {
         let mut best: Option<(u16, &LoadedPack, PackMatchResult)> = None;

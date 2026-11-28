@@ -347,13 +347,13 @@ impl OneHundoApp {
         }
 
         // Intercept close button unless user selected Quit in tray or menu
-        if ctx.input(|i| i.viewport().close_requested()) {
-            if !self.tray_model.handle_window_close_requested() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                if let Some(ref handle) = self.tray_handle {
-                    handle.update(&self.tray_model);
-                }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.tray_model.handle_window_close_requested()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if let Some(ref handle) = self.tray_handle {
+                handle.update(&self.tray_model);
             }
         }
 
