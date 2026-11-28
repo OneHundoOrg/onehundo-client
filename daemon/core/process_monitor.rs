@@ -711,8 +711,31 @@ fn collect_proc_hint_strings(proc_info: &ProcessInfo) -> (Vec<String>, Vec<Strin
     }
     for fd in &proc_info.fd_paths {
         push_hint(fd.to_string_lossy().into_owned());
+        if let Some(id) = gci_platform_id(fd) {
+            push_hint(id);
+        }
     }
     (hints, compacted)
+}
+
+/// GameCube memory-card saves are named `<maker>-<game code>-<name>.gci` (`01-GC6E-pokemon.gci`),
+/// while a disc's platform ID is the game code followed by the maker (`GC6E01`). Returns that ID
+/// so Dolphin's open `.gci` files identify the running game.
+fn gci_platform_id(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    if !name.to_ascii_lowercase().ends_with(".gci") {
+        return None;
+    }
+    let mut parts = name.splitn(3, '-');
+    let maker = parts.next()?;
+    let game = parts.next()?;
+    parts.next()?;
+    let ok = |s: &str, n: usize| s.len() == n && s.chars().all(|c| c.is_ascii_alphanumeric());
+    if ok(maker, 2) && ok(game, 4) {
+        Some(format!("{}{}", game, maker))
+    } else {
+        None
+    }
 }
 
 fn hint_matches_token(hints: &[String], compacted: &[String], token: &str) -> bool {
@@ -1166,5 +1189,49 @@ mod tests {
             detected.iter().find(|m| m.pid == 2009).map(|m| m.canonical_game_id.as_str()),
             Some("sega.sonic_adventure_2")
         );
+    }
+
+    #[test]
+    fn gci_save_names_yield_gamecube_platform_ids() {
+        assert_eq!(
+            gci_platform_id(Path::new("/x/GC/USA/Card A/01-GC6E-pokemon.gci")).as_deref(),
+            Some("GC6E01")
+        );
+        assert_eq!(gci_platform_id(Path::new("/x/01-GXXE-pokemon_xd.GCI")).as_deref(), Some("GXXE01"));
+        assert_eq!(gci_platform_id(Path::new("/x/01-GC6E-pokemon.sav")), None);
+        assert_eq!(gci_platform_id(Path::new("/x/pokemon.gci")), None);
+        assert_eq!(gci_platform_id(Path::new("/x/001-GC6E-pokemon.gci")), None);
+    }
+
+    #[test]
+    fn system_daemons_containing_gk_never_match_jak_and_daxter() {
+        let mut reg = PackRegistry::new();
+        let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
+        assert!(reg.discover_in_dir(&packs_dir) > 0);
+
+        // `pkgkitd` (and other binaries whose names merely contain "gk") must never resolve to
+        // an OpenGOAL pack: only the `opengoal` launcher's own `gk` binary may.
+        let procs: Vec<ProcessInfo> = ["pkgkitd", "/usr/libexec/pkgkitd", "gkrellm", "gksu", "packagekitd"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ProcessInfo {
+                pid: 3000 + i as u32,
+                comm: Path::new(name).file_name().unwrap().to_string_lossy().into_owned(),
+                exe_name: Some(Path::new(name).file_name().unwrap().to_string_lossy().into_owned()),
+                exe_path: Some(PathBuf::from(name)),
+                cmdline: vec![name.to_string()],
+                ..Default::default()
+            })
+            .collect();
+
+        let detected = match_running_processes(&procs, &reg);
+        assert!(
+            !detected
+                .iter()
+                .any(|m| m.canonical_game_id == "opengoal.jak_and_daxter" || m.pack_id.starts_with("opengoal.")),
+            "system daemons must not match Jak and Daxter: {:?}",
+            detected
+        );
+        assert!(detected.is_empty(), "no game should match: {:?}", detected);
     }
 }

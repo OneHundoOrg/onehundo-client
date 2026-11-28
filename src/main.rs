@@ -99,7 +99,12 @@ fn main() {
             }
             "--data-dir" if i + 1 < args.len() => {
                 i += 1;
+                // The data dir's packs replace the default data dir's packs (never both), so a
+                // daemon pointed at another data dir never loads the user's installed packs and
+                // their save watch paths.
+                let previous_packs = cfg.data_dir.join("packs");
                 cfg.data_dir = PathBuf::from(&args[i]);
+                cfg.packs_dirs.retain(|p| p != &previous_packs);
                 cfg.packs_dirs.push(cfg.data_dir.join("packs"));
             }
             "--pack" if i + 1 < args.len() => {

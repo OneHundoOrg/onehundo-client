@@ -303,6 +303,11 @@ impl PackRegistry {
                     };
                     let launcher_ok = match (&query.launcher, &m.launcher) {
                         (Some(ql), Some(ml)) => ql.eq_ignore_ascii_case(ml),
+                        // An executable matcher scoped to a launcher names that launcher's own
+                        // binary (OpenGOAL's `gk`, `retroarch`): without the launcher the bare
+                        // name is ambiguous, so it never matches a launcher-less query (a system
+                        // daemon such as `pkgkitd` must never resolve to a game).
+                        (None, Some(_)) => m.matcher_type != MatcherType::Executable,
                         _ => true,
                     };
                     if !region_ok || !os_ok || !launcher_ok {

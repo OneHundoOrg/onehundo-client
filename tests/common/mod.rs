@@ -4,6 +4,8 @@ use onehundo_client::packs::deflate::crc32;
 use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -15,6 +17,65 @@ pub fn temp_test_dir(prefix: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp test dir");
     dir
+}
+
+/// Owns a spawned test `onehundod` and always stops it: on drop (including when a test panics
+/// mid-way) the child is killed and reaped, so a failed test never leaves a daemon running.
+pub struct DaemonGuard {
+    child: Option<Child>,
+}
+
+impl DaemonGuard {
+    pub fn new(child: Child) -> Self {
+        Self { child: Some(child) }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.as_ref().map(|c| c.id()).unwrap_or(0)
+    }
+
+    /// Hard-kills the daemon now (SIGKILL) and waits for it to exit.
+    pub fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Waits up to `timeout` for the daemon to exit on its own and returns its status; if it is
+    /// still running then, kills it and returns `None`.
+    pub fn wait_timeout_or_kill(&mut self, timeout: Duration) -> Option<ExitStatus> {
+        let mut child = self.child.take()?;
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Environment for a spawned test daemon: a temp `HOME` and XDG data/config dirs inside `dir`, so
+/// nothing (pack watch paths, default packs, credentials) resolves to the real user's files.
+pub fn isolated_daemon_env<'a>(cmd: &'a mut Command, dir: &Path) -> &'a mut Command {
+    let home = dir.join("home");
+    let _ = fs::create_dir_all(&home);
+    cmd.env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env_remove("ONEHUNDO_DATA_DIR")
+        .env_remove("ONEHUNDO_PACKS_DIR")
+        .env_remove("ONEHUNDO_PLATFORM_URL")
 }
 
 pub fn protocol_root() -> PathBuf {

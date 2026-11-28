@@ -1954,6 +1954,18 @@ fn watch_os_matches(spec_os: &str, current_os: &str) -> bool {
     current_os == "linux" && spec == "steamos"
 }
 
+/// A per-user directory from the environment, unless a home override is set: then every
+/// per-user directory derives from that home, so overridden watch paths never reach the real
+/// user's saves through `$XDG_*_HOME` or `%APPDATA%`.
+fn env_dir_unless_home_overridden(var: &str, home_override: Option<&Path>) -> Option<String> {
+    if home_override.is_some() {
+        return None;
+    }
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(|v| PathBuf::from(v).to_string_lossy().replace('\\', "/"))
+}
+
 fn expand_watch_vars(raw: &str, home_override: Option<&Path>) -> Option<String> {
     let mut s = raw.trim().replace('\\', "/");
     if s.is_empty() {
@@ -1978,16 +1990,14 @@ fn expand_watch_vars(raw: &str, home_override: Option<&Path>) -> Option<String> 
         s = s.replace("${HOME}", h).replace("$HOME", h);
     }
     if s.contains("$XDG_CONFIG_HOME") || s.contains("${XDG_CONFIG_HOME}") {
-        let cfg = std::env::var_os("XDG_CONFIG_HOME")
-            .map(|v| PathBuf::from(v).to_string_lossy().replace('\\', "/"))
+        let cfg = env_dir_unless_home_overridden("XDG_CONFIG_HOME", home_override)
             .or_else(|| home.as_ref().map(|h| format!("{}/.config", h)))?;
         s = s
             .replace("${XDG_CONFIG_HOME}", &cfg)
             .replace("$XDG_CONFIG_HOME", &cfg);
     }
     if s.contains("$XDG_DATA_HOME") || s.contains("${XDG_DATA_HOME}") {
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(|v| PathBuf::from(v).to_string_lossy().replace('\\', "/"))
+        let data = env_dir_unless_home_overridden("XDG_DATA_HOME", home_override)
             .or_else(|| home.as_ref().map(|h| format!("{}/.local/share", h)))?;
         s = s
             .replace("${XDG_DATA_HOME}", &data)
@@ -1998,13 +2008,13 @@ fn expand_watch_vars(raw: &str, home_override: Option<&Path>) -> Option<String> 
         s = s.replace("%USERPROFILE%", h);
     }
     if s.contains("%APPDATA%") {
-        let val = std::env::var_os("APPDATA")
-            .map(|v| PathBuf::from(v).to_string_lossy().replace('\\', "/"))?;
+        let val = env_dir_unless_home_overridden("APPDATA", home_override)
+            .or_else(|| home_override.and(home.as_ref()).map(|h| format!("{}/AppData/Roaming", h)))?;
         s = s.replace("%APPDATA%", &val);
     }
     if s.contains("%LOCALAPPDATA%") {
-        let val = std::env::var_os("LOCALAPPDATA")
-            .map(|v| PathBuf::from(v).to_string_lossy().replace('\\', "/"))?;
+        let val = env_dir_unless_home_overridden("LOCALAPPDATA", home_override)
+            .or_else(|| home_override.and(home.as_ref()).map(|h| format!("{}/AppData/Local", h)))?;
         s = s.replace("%LOCALAPPDATA%", &val);
     }
     if s.contains('%') || s.contains('$') {
@@ -2348,7 +2358,7 @@ mod tests {
         let matched1 = engine.evaluate_detected_processes(&running_bb);
         assert_eq!(matched1.len(), 1);
         assert_eq!(engine.notifications.recent().len(), 1);
-        assert_eq!(engine.notifications.recent()[0].title, "OneHundo Active");
+        assert_eq!(engine.notifications.recent()[0].title, "OneHundo active");
         assert!(
             engine.notifications.recent()[0].body.contains("Bloodborne"),
             "body={}",

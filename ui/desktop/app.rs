@@ -5,7 +5,7 @@ use crate::ui::desktop::backend::{BackendActionResult, DesktopBackend};
 use crate::ui::desktop::theme::{
     apply_grid_theme, display_font, empty_state, grid_card, muted_label, primary_button,
     progress_bar, secondary_button, section_heading, semibold_font, status_badge, subtle_button,
-    toggle_switch, wordmark_square, ERROR, GILT, INK, INK_2, INK_3, LINE, LINE_STRONG, PAPER,
+    toggle_switch, wordmark_square, ERROR, INK, INK_2, INK_3, LINE, LINE_STRONG, PAPER,
     SURFACE, SURFACE_2, TEAL, WARNING,
 };
 use crate::ui::desktop::tray::{
@@ -493,7 +493,7 @@ impl OneHundoApp {
         let Some((banner, _)) = self.banner.clone() else {
             return;
         };
-        let accent = if banner.is_error { ERROR } else { GILT };
+        let accent = if banner.is_error { ERROR } else { INK };
         egui::Frame::new()
             .fill(SURFACE_2)
             .stroke(Stroke::new(1.0, accent))
@@ -598,7 +598,7 @@ impl OneHundoApp {
         grid_card(ui, None, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if secondary_button(ui, "Send Test Notification").clicked() {
+                if secondary_button(ui, "Send test notification").clicked() {
                     if let Some(ref backend) = self.backend {
                         match backend.send_test_notification() {
                             Ok(msg) => self.set_banner(msg, false),
@@ -607,9 +607,9 @@ impl OneHundoApp {
                     }
                 }
                 let pause_label = if paused {
-                    "Resume Tracking"
+                    "Resume tracking"
                 } else {
-                    "Pause Tracking"
+                    "Pause tracking"
                 };
                 if secondary_button(ui, pause_label).clicked() {
                     self.toggle_pause();
@@ -619,9 +619,9 @@ impl OneHundoApp {
                     if let Some(ref s) = snap {
                         if s.account_signed_in {
                             let sync_label = if s.sync_queue_depth > 0 {
-                                format!("Sync Now ({})", s.sync_queue_depth)
+                                format!("Sync now ({})", s.sync_queue_depth)
                             } else {
-                                "Sync Now".to_string()
+                                "Sync now".to_string()
                             };
                             if subtle_button(ui, &sync_label).clicked() {
                                 if let Some(ref backend) = self.backend {
@@ -634,7 +634,7 @@ impl OneHundoApp {
                                     }
                                 }
                             }
-                        } else if subtle_button(ui, "Sign In to Sync").clicked() {
+                        } else if subtle_button(ui, "Sign in to sync").clicked() {
                             self.tab = Tab::Account;
                         }
                     }
@@ -647,7 +647,7 @@ impl OneHundoApp {
         // Recent Unlocks
         grid_card(ui, None, |ui| {
             ui.set_width(ui.available_width());
-            section_heading(ui, "Recent Unlocks");
+            section_heading(ui, "Recent unlocks");
             ui.add_space(10.0);
 
             let recent = snap
@@ -717,17 +717,17 @@ impl OneHundoApp {
         grid_card(ui, None, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                section_heading(ui, "Game Folders");
+                section_heading(ui, "Game folders");
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let picking = self.folder_picker_rx.is_some();
                     ui.add_enabled_ui(!picking, |ui| {
-                        if primary_button(ui, "+ Add Game Folder").clicked() {
+                        if primary_button(ui, "Add game folder").clicked() {
                             let (tx, rx) = mpsc::channel();
                             self.folder_picker_rx = Some(rx);
                             let ctx = ui.ctx().clone();
                             std::thread::spawn(move || {
                                 let picked = rfd::FileDialog::new()
-                                    .set_title("Select Game or Save Folder")
+                                    .set_title("Select game or save folder")
                                     .pick_folder();
                                 let _ = tx.send(picked);
                                 ctx.request_repaint();
@@ -834,7 +834,7 @@ impl OneHundoApp {
         grid_card(ui, None, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                section_heading(ui, "Supported Games");
+                section_heading(ui, "Supported games");
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.library_filter)
@@ -887,10 +887,9 @@ impl OneHundoApp {
                                     );
                                     if g.active {
                                         ui.label(
-                                            RichText::new("TRACKING")
-                                                .font(semibold_font(10.5))
-                                                .color(TEAL)
-                                                .extra_letter_spacing(0.8),
+                                            RichText::new("Tracking")
+                                                .font(semibold_font(12.0))
+                                                .color(INK_2),
                                         );
                                     }
                                 });
@@ -939,7 +938,7 @@ impl OneHundoApp {
 
         grid_card(ui, if signed_in { Some(TEAL) } else { None }, |ui| {
             ui.set_width(ui.available_width());
-            section_heading(ui, "OneHundo Account");
+            section_heading(ui, "OneHundo account");
             ui.add_space(8.0);
 
             if let Some(ref auth) = self.pending_auth {
@@ -953,10 +952,10 @@ impl OneHundoApp {
                 );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if secondary_button(ui, "Reopen Browser").clicked() {
+                    if secondary_button(ui, "Reopen browser").clicked() {
                         let _ = open_in_browser(&auth_url);
                     }
-                    if subtle_button(ui, "Open Account Keys").clicked() {
+                    if subtle_button(ui, "Open account keys").clicked() {
                         let _ = open_in_browser(&fallback_url);
                     }
                     if subtle_button(ui, "Cancel").clicked() {
@@ -972,7 +971,7 @@ impl OneHundoApp {
                     let display_name = username
                         .as_deref()
                         .map(|u| format!("@{}", u))
-                        .unwrap_or_else(|| "Connected Account".to_string());
+                        .unwrap_or_else(|| "Connected account".to_string());
                     ui.label(
                         RichText::new(display_name)
                             .font(display_font(20.0))
@@ -1001,7 +1000,7 @@ impl OneHundoApp {
                 }
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if secondary_button(ui, "Sync Now").clicked() {
+                    if secondary_button(ui, "Sync now").clicked() {
                         if let Some(ref backend) = self.backend {
                             match backend.sync_now() {
                                 Ok(msg) => {
@@ -1012,7 +1011,7 @@ impl OneHundoApp {
                             }
                         }
                     }
-                    if subtle_button(ui, "Sign Out").clicked() {
+                    if subtle_button(ui, "Sign out").clicked() {
                         if let Some(ref backend) = self.backend {
                             match backend.sign_out() {
                                 Ok(()) => {
@@ -1044,7 +1043,7 @@ impl OneHundoApp {
                         }
                     }
                     let toggle_lbl = if self.show_manual_key {
-                        "Hide API Key"
+                        "Hide API key"
                     } else {
                         "Use API key instead"
                     };
@@ -1062,7 +1061,7 @@ impl OneHundoApp {
                                 .hint_text("oh_live_...")
                                 .desired_width(320.0),
                         );
-                        if secondary_button(ui, "Save Key").clicked() {
+                        if secondary_button(ui, "Save key").clicked() {
                             let key = self.manual_api_key.trim().to_string();
                             if let Some(ref backend) = self.backend {
                                 match backend.save_account(key, None) {
@@ -1092,7 +1091,7 @@ impl OneHundoApp {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Launch at Login")
+                        RichText::new("Launch at login")
                             .font(semibold_font(14.0))
                             .color(INK),
                     );
@@ -1116,7 +1115,7 @@ impl OneHundoApp {
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Progression Mode")
+                        RichText::new("Progression mode")
                             .font(semibold_font(14.0))
                             .color(INK),
                     );

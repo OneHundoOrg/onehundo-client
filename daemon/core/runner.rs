@@ -107,7 +107,7 @@ pub fn start_daemon_runtime(
         }));
     }
 
-    // Running game process monitor (fires "OneHundo Active" toast once per launch)
+    // Running game process monitor (fires "OneHundo active" toast once per launch)
     {
         let eng = Arc::clone(&engine);
         let sd = Arc::clone(&shutdown);

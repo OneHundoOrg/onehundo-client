@@ -197,3 +197,48 @@ fn enforces_deterministic_matcher_precedence() {
         })
         .is_none());
 }
+
+#[test]
+fn launcher_scoped_executable_matchers_need_their_launcher() {
+    let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
+    let mut reg = PackRegistry::new();
+    assert!(reg.discover_in_dir(&packs_dir) >= 28);
+
+    // OpenGOAL packs scope their `gk` executable matcher to the `opengoal` launcher.
+    for exe in ["pkgkitd", "/usr/libexec/pkgkitd", "gk", "gkrellm"] {
+        let hit = reg.match_pack(&MatchQuery {
+            executable: Some(exe.to_string()),
+            ..Default::default()
+        });
+        assert!(
+            hit.map(|(p, _)| !p.manifest.pack_id.starts_with("opengoal.")).unwrap_or(true),
+            "launcher-less executable {exe:?} must not resolve to an OpenGOAL pack"
+        );
+    }
+
+    let (pack, res) = reg
+        .match_pack(&MatchQuery {
+            executable: Some("gk".to_string()),
+            launcher: Some("opengoal".to_string()),
+            ..Default::default()
+        })
+        .expect("gk under the opengoal launcher resolves");
+    assert!(pack.manifest.pack_id.starts_with("opengoal."));
+    assert_eq!(res.matched_by, "Executable");
+
+    let none = reg.match_pack(&MatchQuery {
+        executable: Some("pkgkitd".to_string()),
+        launcher: Some("opengoal".to_string()),
+        ..Default::default()
+    });
+    assert!(none.is_none(), "pkgkitd is not OpenGOAL's gk binary");
+
+    // Matchers with no launcher scope still match launcher-less queries.
+    let (lp, _) = reg
+        .match_pack(&MatchQuery {
+            executable: Some("/opt/longshot/longshot".to_string()),
+            ..Default::default()
+        })
+        .expect("unscoped executable matcher still matches");
+    assert_eq!(lp.manifest.pack_id, "nintendo.oot.longshot.pc");
+}

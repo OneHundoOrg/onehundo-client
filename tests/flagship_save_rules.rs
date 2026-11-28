@@ -19,6 +19,9 @@ fn init_engine_with_repo_packs(prefix: &str) -> (std::path::PathBuf, std::sync::
     cfg.data_dir = dir.join("data");
     cfg.packs_dirs = vec![packs_dir];
     cfg.notifications_enabled = false;
+    // The repo packs carry real save watch paths (`~/.local/share/longshot/...`); resolve them
+    // against an empty temp home so the test never scans the real user's saves.
+    cfg.watch_home_override = Some(dir.join("home"));
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
     (dir, engine)
 }

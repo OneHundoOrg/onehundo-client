@@ -106,15 +106,16 @@ pub fn validate_callback_params(
 }
 
 fn callback_html(ok: bool, headline: &str, detail: &str) -> String {
-    let badge = if ok { "CONNECTED" } else { "SIGN-IN ERROR" };
-    let border = if ok { "#E3C46A" } else { "#FF6B5E" };
+    // Success is ink, failure the error color: Gilt is reserved for Mastered (DESIGN.md §2, §16).
+    let badge = if ok { "Connected" } else { "Sign-in error" };
+    let border = if ok { "#EDEBE6" } else { "#FF6B5E" };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-        <title>OneHundo Desktop Sign-In</title>\
+        <title>OneHundo desktop sign-in</title>\
         <style>\
         body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0D0D0E;color:#EDEBE6;font-family:Inter,system-ui,sans-serif;}}\
         .card{{max-width:460px;padding:28px;background:#17181A;border:1px solid #2C2E31;border-top:2px solid {border};}}\
-        .tag{{display:inline-block;padding:3px 8px;background:#202124;border:1px solid #2C2E31;font-size:11px;letter-spacing:.08em;color:{border};margin-bottom:14px;}}\
+        .tag{{display:inline-block;padding:3px 8px;background:#202124;border:1px solid #2C2E31;font-size:12px;color:{border};margin-bottom:14px;}}\
         h1{{margin:0 0 10px;font-size:22px;font-weight:700;}}\
         p{{margin:0;color:#A9A7A1;line-height:1.5;font-size:14px;}}\
         </style></head><body><main class=\"card\">\
@@ -220,7 +221,7 @@ pub fn start_browser_auth(platform_url: &str, device_name: &str) -> Result<Pendi
                                 callback_html(
                                     true,
                                     &who,
-                                    "OneHundo Desktop is connected. You can close this browser tab and return to the app.",
+                                    "OneHundo desktop is connected. You can close this browser tab and return to the app.",
                                 ),
                             )
                         }
@@ -283,5 +284,17 @@ mod tests {
 
         let missing = parse_callback_query("/callback?state=expected-state");
         assert!(validate_callback_params("expected-state", &missing).is_err());
+    }
+
+    #[test]
+    fn callback_page_never_uses_gilt_caps_or_letter_spacing() {
+        for ok in [true, false] {
+            let html = callback_html(ok, "Signed in to OneHundo", "detail");
+            assert!(!html.to_ascii_uppercase().contains("#E3C46A"), "Gilt is reserved for Mastered");
+            assert!(!html.contains("letter-spacing"), "no letter-spaced labels");
+            assert!(!html.contains("CONNECTED") && !html.contains("SIGN-IN ERROR"), "no all-caps labels");
+        }
+        assert!(callback_html(true, "h", "d").contains("border-top:2px solid #EDEBE6"));
+        assert!(callback_html(false, "h", "d").contains("border-top:2px solid #FF6B5E"));
     }
 }

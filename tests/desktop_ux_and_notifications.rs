@@ -42,7 +42,7 @@ fn instant_game_active_notification_deduplicates_across_sessions_and_process_pol
     assert!(initial_snap.last_process_scan_at.is_some());
     assert!(initial_snap.active_trackings.is_empty());
 
-    // 1. Launcher bridge start -> OneHundo Active dispatched once & active_trackings populated
+    // 1. Launcher bridge start -> "OneHundo active" dispatched once & active_trackings populated
     engine
         .report_launcher_game(
             "recomp_launcher",
@@ -67,7 +67,7 @@ fn instant_game_active_notification_deduplicates_across_sessions_and_process_pol
         .filter(|n| n.kind == "game_active")
         .collect();
     assert_eq!(active_notifs.len(), 1);
-    assert_eq!(active_notifs[0].title, "OneHundo Active");
+    assert_eq!(active_notifs[0].title, "OneHundo active");
     assert!(
         active_notifs[0]
             .body

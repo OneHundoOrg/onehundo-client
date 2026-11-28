@@ -25,9 +25,9 @@ impl TrayStatus {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::TrackingActive => "Tracking Active",
+            Self::TrackingActive => "Tracking active",
             Self::Paused => "Paused",
-            Self::SignInNeeded => "Sign In Needed",
+            Self::SignInNeeded => "Sign in needed",
         }
     }
 }
@@ -144,7 +144,7 @@ impl TrayModel {
             }
             (TrayVisualState::Paused, _) => "OneHundo — Paused".to_string(),
             (TrayVisualState::SignInNeeded, _) => {
-                "OneHundo — Standing by (Local Mode)".to_string()
+                "OneHundo — Standing by (local mode)".to_string()
             }
             (TrayVisualState::Idle, _) => "OneHundo — Standing by for games".to_string(),
             (_, _) => format!("OneHundo — {}", self.status.label()),
@@ -175,11 +175,11 @@ impl TrayModel {
     pub fn menu_status_label(&self) -> String {
         match (self.visual_state(), &self.active_game_label) {
             (TrayVisualState::ActiveGame, Some(game)) => format!("● Tracking: {}", game),
-            (TrayVisualState::Paused, _) => "⏸ Tracking Paused".to_string(),
+            (TrayVisualState::Paused, _) => "⏸ Tracking paused".to_string(),
             (TrayVisualState::SignInNeeded, _) => {
-                "○ Standing by (Local mode · Sign in to sync)".to_string()
+                "○ Standing by (local mode · sign in to sync)".to_string()
             }
-            (TrayVisualState::Idle, _) => "○ Standing by — No game open".to_string(),
+            (TrayVisualState::Idle, _) => "○ Standing by — no game open".to_string(),
             _ => self.status.label().to_string(),
         }
     }
@@ -274,9 +274,9 @@ mod linux_tray {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
             let pause_label = if self.model.paused {
-                "Resume Tracking"
+                "Resume tracking"
             } else {
-                "Pause Tracking"
+                "Pause tracking"
             };
             let mut items: Vec<ksni::MenuItem<Self>> = vec![StandardItem {
                 label: self.model.menu_status_label(),
@@ -315,7 +315,7 @@ mod linux_tray {
                 }
                 .into(),
                 CheckmarkItem {
-                    label: "Launch at Login".to_string(),
+                    label: "Launch at login".to_string(),
                     checked: self.model.launch_at_login,
                     activate: Box::new(|this: &mut Self| {
                         this.send_and_wake(TrayCommand::ToggleLaunchAtLogin);
@@ -408,16 +408,16 @@ mod tests {
         assert_eq!(TrayStatus::derive(false, false), TrayStatus::SignInNeeded);
         assert_eq!(TrayStatus::derive(true, true), TrayStatus::Paused);
         assert_eq!(TrayStatus::derive(true, false), TrayStatus::Paused);
-        assert_eq!(TrayStatus::TrackingActive.label(), "Tracking Active");
+        assert_eq!(TrayStatus::TrackingActive.label(), "Tracking active");
         assert_eq!(TrayStatus::Paused.label(), "Paused");
-        assert_eq!(TrayStatus::SignInNeeded.label(), "Sign In Needed");
+        assert_eq!(TrayStatus::SignInNeeded.label(), "Sign in needed");
     }
 
     #[test]
     fn tray_visual_state_and_tooltips_highlight_active_game() {
         let mut model = TrayModel::new(false, false, false, true);
         assert_eq!(model.visual_state(), TrayVisualState::SignInNeeded);
-        assert_eq!(model.menu_status_label(), "○ Standing by (Local mode · Sign in to sync)");
+        assert_eq!(model.menu_status_label(), "○ Standing by (local mode · sign in to sync)");
 
         // Even in local mode, launching a supported game switches the tray icon stripe to Teal (ActiveGame)
         model.sync_state(
@@ -435,7 +435,7 @@ mod tests {
         // Signed in and idle returns to Idle visual state
         model.sync_state(false, true, false, None, None);
         assert_eq!(model.visual_state(), TrayVisualState::Idle);
-        assert_eq!(model.menu_status_label(), "○ Standing by — No game open");
+        assert_eq!(model.menu_status_label(), "○ Standing by — no game open");
 
         // Pausing overrides active game state
         model.sync_state(true, true, false, Some("Ocarina of Time".to_string()), None);

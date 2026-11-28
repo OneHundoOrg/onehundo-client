@@ -820,13 +820,16 @@ def build_all() -> list[Path]:
             "manifest.json": {
                 "manifest_version": "0.1.0",
                 "pack_id": "opengoal.jak1.starter",
-                "pack_version": "0.2.0",
+                "pack_version": "0.2.1",
                 "canonical_game_id": "opengoal.jak_and_daxter",
                 "title": "Jak and Daxter: The Precursor Legacy",
                 "authors": ["OneHundoOrg"],
                 "matchers": [
                     {"matcher_type": "recomp_game_id", "algorithm": "exact", "value": "opengoal_jak1", "os": "any"},
-                    {"matcher_type": "executable", "algorithm": "glob", "value": "*opengoal*jak1*", "os": "any", "launcher": "opengoal"},
+                    # OpenGOAL's own `gk` binary, scoped to the `opengoal` launcher: never a glob such as
+                    # `*gk*`, which also matched system daemons like `pkgkitd`.
+                    {"matcher_type": "executable", "algorithm": "exact", "value": "gk", "os": "any", "launcher": "opengoal"},
+                    {"matcher_type": "executable", "algorithm": "exact", "value": "gk.exe", "os": "windows", "launcher": "opengoal"},
                     {"matcher_type": "save_path_glob", "algorithm": "glob", "value": "**/OpenGOAL/jak1/saves/**", "os": "any"},
                 ],
                 "profiles": {
@@ -918,13 +921,14 @@ def build_all() -> list[Path]:
                 "manifest.json": {
                     "manifest_version": "0.1.0",
                     "pack_id": f"opengoal.{num}.starter",
-                    "pack_version": "0.1.0",
+                    "pack_version": "0.1.1",
                     "canonical_game_id": cid,
                     "title": title,
                     "authors": ["OneHundoOrg"],
                     "matchers": [
                         {"matcher_type": "recomp_game_id", "algorithm": "exact", "value": f"opengoal_{num}", "os": "any"},
-                        {"matcher_type": "executable", "algorithm": "glob", "value": f"*opengoal*{num}*", "os": "any", "launcher": "opengoal"},
+                        {"matcher_type": "executable", "algorithm": "exact", "value": "gk", "os": "any", "launcher": "opengoal"},
+                        {"matcher_type": "executable", "algorithm": "exact", "value": "gk.exe", "os": "windows", "launcher": "opengoal"},
                         {"matcher_type": "save_path_glob", "algorithm": "glob", "value": f"**/OpenGOAL/{num}/saves/**", "os": "any"},
                     ],
                     "profiles": {

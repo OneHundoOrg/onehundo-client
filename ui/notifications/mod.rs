@@ -43,7 +43,7 @@ pub struct ActiveGameNotification {
     pub body: String,
 }
 
-/// Tracks active game sessions so "OneHundo Active" fires once per game launch
+/// Tracks active game sessions so "OneHundo active" fires once per game launch
 /// and re-arms cleanly when the game exits.
 #[derive(Debug, Default)]
 pub struct SessionNotificationTracker {
@@ -89,8 +89,8 @@ impl SessionNotificationTracker {
             canonical_game_id: canonical_game_id.to_string(),
             game_title: clean_title.to_string(),
             edition_or_pack: clean_pack.to_string(),
-            title: "OneHundo Active".to_string(),
-            body: format!("Tracking {} ({})", clean_title, clean_pack),
+            title: "OneHundo active".to_string(),
+            body: format!("Tracking {}", clean_title),
         })
     }
 
@@ -233,20 +233,15 @@ impl NotificationManager {
                 t
             }
         };
-        let clean_pack = {
-            let p = edition_or_pack.trim();
-            if p.is_empty() {
-                canonical_game_id
-            } else {
-                p
-            }
-        };
+        // The edition or runtime stays out of the visible text: the notification names only the
+        // canonical game title (DESIGN.md §14, §15).
+        let _ = edition_or_pack;
         let ev = NotificationEvent {
             timestamp: now_rfc3339(),
             kind: "game_active".to_string(),
             app_name: Some("OneHundo".to_string()),
-            title: "OneHundo Active".to_string(),
-            body: format!("Tracking {} ({})", clean_title, clean_pack),
+            title: "OneHundo active".to_string(),
+            body: format!("Tracking {}", clean_title),
             canonical_game_id: Some(canonical_game_id.to_string()),
             progression_mode: Some(mode.as_str().to_string()),
             trust_tier: None,
@@ -309,7 +304,7 @@ impl NotificationManager {
         to: TrustTier,
         reason: &str,
     ) {
-        let heading = "Fair-Play Notice: Session Downgraded".to_string();
+        let heading = "Fair-play notice: session downgraded".to_string();
         let body = format!(
             "{}: {} -> {} ({}). Local progress preserved.",
             canonical_game_id, from, to, reason
@@ -328,7 +323,7 @@ impl NotificationManager {
     }
 
     pub fn notify_frame_gap(&self, canonical_game_id: &str, gap_count: u64) {
-        let heading = "Game Health Warning: Frame Gap Detected".to_string();
+        let heading = "Game Health warning: frame gap detected".to_string();
         let body = format!(
             "{}: {} frame(s) skipped; deterministic evaluation marked incomplete.",
             canonical_game_id, gap_count
@@ -493,10 +488,10 @@ mod tests {
             "nintendo.oot.longshot.pc",
         );
         let first = first.expect("first activation must fire");
-        assert_eq!(first.title, "OneHundo Active");
+        assert_eq!(first.title, "OneHundo active");
         assert_eq!(
             first.body,
-            "Tracking The Legend of Zelda: Ocarina of Time (nintendo.oot.longshot.pc)"
+            "Tracking The Legend of Zelda: Ocarina of Time"
         );
 
         // Repeated poll ticks while game remains active must not fire again.
@@ -553,8 +548,8 @@ mod tests {
         assert!(!report.os_toasts_enabled);
         assert_eq!(report.event.kind, "game_active");
         assert_eq!(report.event.app_name.as_deref(), Some("OneHundo"));
-        assert_eq!(report.event.title, "OneHundo Active");
-        assert_eq!(report.event.body, "Tracking Bloodborne (PS4 / shadPS4)");
+        assert_eq!(report.event.title, "OneHundo active");
+        assert_eq!(report.event.body, "Tracking Bloodborne");
         assert_eq!(mgr.recent().len(), 1);
     }
 

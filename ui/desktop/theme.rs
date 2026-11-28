@@ -12,7 +12,6 @@ pub const INK: Color32 = Color32::from_rgb(0xED, 0xEB, 0xE6);
 pub const INK_2: Color32 = Color32::from_rgb(0xA9, 0xA7, 0xA1);
 pub const INK_3: Color32 = Color32::from_rgb(0x8A, 0x88, 0x83);
 pub const GILT: Color32 = Color32::from_rgb(0xE3, 0xC4, 0x6A);
-pub const GILT_HOVER: Color32 = Color32::from_rgb(0xED, 0xD2, 0x82);
 pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x5E);
 pub const WARNING: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x3D);
 pub const TEAL: Color32 = Color32::from_rgb(0x3F, 0xA9, 0xA4);
@@ -77,14 +76,15 @@ pub fn apply_grid_theme(ctx: &egui::Context) {
         visuals.faint_bg_color = SURFACE;
         visuals.code_bg_color = SURFACE_2;
         visuals.override_text_color = Some(INK);
-        visuals.hyperlink_color = GILT;
+        // Links are ink, selection a neutral step: Gilt means Mastered only (DESIGN.md §2).
+        visuals.hyperlink_color = INK;
         visuals.warn_fg_color = WARNING;
         visuals.error_fg_color = ERROR;
         visuals.window_corner_radius = CornerRadius::ZERO;
         visuals.menu_corner_radius = CornerRadius::ZERO;
         visuals.window_stroke = Stroke::new(1.0, LINE);
-        visuals.selection.bg_fill = GILT.gamma_multiply(0.28);
-        visuals.selection.stroke = Stroke::new(1.0, GILT);
+        visuals.selection.bg_fill = LINE_STRONG;
+        visuals.selection.stroke = Stroke::new(1.0, INK);
 
         visuals.widgets.noninteractive.bg_fill = SURFACE;
         visuals.widgets.noninteractive.weak_bg_fill = SURFACE;
@@ -150,8 +150,9 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
             .font(semibold_font(13.5))
             .color(PAPER),
     )
-    .fill(GILT)
-    .stroke(Stroke::new(1.0, GILT))
+    // Primary actions are filled with ink (DESIGN.md §6 Buttons).
+    .fill(INK)
+    .stroke(Stroke::new(1.0, INK))
     .corner_radius(CornerRadius::ZERO)
     .min_size(Vec2::new(0.0, 36.0));
     let resp = ui.add(btn);
@@ -159,7 +160,7 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
         ui.painter().rect_stroke(
             resp.rect,
             CornerRadius::ZERO,
-            Stroke::new(1.0, GILT_HOVER),
+            Stroke::new(2.0, LINE_STRONG),
             egui::StrokeKind::Inside,
         );
     }
@@ -223,8 +224,8 @@ pub fn progress_bar(ui: &mut egui::Ui, unlocked: usize, total: usize, height: f3
         let ratio = (unlocked.min(total) as f32) / (total as f32);
         let fill_w = (rect.width() * ratio).max(2.0).min(rect.width());
         let fill_rect = egui::Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-        let fill_color = if unlocked >= total { TEAL } else { GILT };
-        painter.rect_filled(fill_rect, CornerRadius::ZERO, fill_color);
+        // Ink fill (DESIGN.md §6 Progress); desktop progress is self-reported, never Mastered (Gilt).
+        painter.rect_filled(fill_rect, CornerRadius::ZERO, INK);
     }
 }
 
@@ -236,11 +237,12 @@ pub fn toggle_switch(ui: &mut egui::Ui, value: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let painter = ui.painter();
-    let track_fill = if *value { GILT } else { SURFACE_2 };
+    // On is inverse ink, like any selected item (DESIGN.md §2); never Gilt.
+    let track_fill = if *value { INK } else { SURFACE_2 };
     let border_col = if resp.hovered() {
         INK
     } else if *value {
-        GILT
+        INK
     } else {
         LINE_STRONG
     };

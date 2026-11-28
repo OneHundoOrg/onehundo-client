@@ -5,12 +5,15 @@ use onehundo_client::storage::journal::{open_and_init_db, query_journal_stats};
 use onehundo_client::storage::state::{list_stats, list_trophies};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use common::{isolated_daemon_env, DaemonGuard};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn spawn_daemon(bin: &PathBuf, dir: &PathBuf, sock: &PathBuf, pack: &PathBuf) -> Child {
-    let child = Command::new(bin)
+fn spawn_daemon(bin: &PathBuf, dir: &PathBuf, sock: &PathBuf, pack: &PathBuf) -> DaemonGuard {
+    let mut cmd = Command::new(bin);
+    isolated_daemon_env(&mut cmd, dir);
+    let child = cmd
         .args([
             "--socket",
             &sock.display().to_string(),
@@ -28,6 +31,8 @@ fn spawn_daemon(bin: &PathBuf, dir: &PathBuf, sock: &PathBuf, pack: &PathBuf) ->
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn onehundod");
+    // Owned from here on: a panic below (or in the test) still stops the daemon.
+    let child = DaemonGuard::new(child);
 
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -90,8 +95,7 @@ fn sigkill_crash_recovery_commit_before_ack_and_replay_idempotency() {
     }
 
     // Hard SIGKILL (kill -9) immediately after receiving EVENT_ACK
-    let _ = child.kill();
-    let _ = child.wait();
+    child.kill();
 
     // Restart daemon against same SQLite WAL data dir
     let mut child2 = spawn_daemon(&bin, &dir, &sock, &pack);
@@ -137,8 +141,7 @@ fn sigkill_crash_recovery_commit_before_ack_and_replay_idempotency() {
         let _ = onehundo_client::ipc::wire::write_wire_frame(&mut stream, MSG_GOODBYE, 0, &[]);
     }
 
-    let _ = child2.kill();
-    let _ = child2.wait();
+    child2.kill();
 
     // Verify SQLite WAL state directly: 3 journal rows total, bosses_defeated == 2 (not 3!), ach_cleric_beast unlocked
     let db = open_and_init_db(&dir.join("data/onehundo_state.db")).expect("open db");

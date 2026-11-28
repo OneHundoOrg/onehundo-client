@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use common::{isolated_daemon_env, DaemonGuard};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -140,7 +141,9 @@ fn single_instance_lockfile_prevents_collision_and_background_autosync_flushes()
     let platform_url = format!("http://{}", mock_addr);
 
     // 1. Start primary onehundod using default $XDG_RUNTIME_DIR socket + lockfile
-    let mut child1 = Command::new(&bin)
+    let mut primary_cmd = Command::new(&bin);
+    isolated_daemon_env(&mut primary_cmd, &dir);
+    let child1 = primary_cmd
         .env("XDG_RUNTIME_DIR", &xdg_dir)
         .env_remove("ONEHUNDO_SOCKET")
         .env_remove("ONEHUNDO_LOCK_FILE")
@@ -163,6 +166,8 @@ fn single_instance_lockfile_prevents_collision_and_background_autosync_flushes()
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn primary onehundod");
+    // Owned from here on: any failed assertion below still stops and reaps the daemon.
+    let mut child1 = DaemonGuard::new(child1);
 
     let expected_sock = xdg_dir.join("onehundo.sock");
     let expected_lock = xdg_dir.join("onehundod.lock");
@@ -177,7 +182,9 @@ fn single_instance_lockfile_prevents_collision_and_background_autosync_flushes()
     assert!(expected_lock.exists(), "lockfile did not appear at {}", expected_lock.display());
 
     // 2. Attempt to launch a second instance with same XDG_RUNTIME_DIR -> must exit cleanly
-    let dup = Command::new(&bin)
+    let mut dup_cmd = Command::new(&bin);
+    isolated_daemon_env(&mut dup_cmd, &dir);
+    let dup = dup_cmd
         .env("XDG_RUNTIME_DIR", &xdg_dir)
         .env_remove("ONEHUNDO_SOCKET")
         .env_remove("ONEHUNDO_LOCK_FILE")
@@ -275,7 +282,9 @@ fn single_instance_lockfile_prevents_collision_and_background_autosync_flushes()
         String::from_utf8_lossy(&stop_cmd.stderr)
     );
 
-    let exit_status = child1.wait().expect("wait primary onehundod");
+    let exit_status = child1
+        .wait_timeout_or_kill(Duration::from_secs(10))
+        .expect("primary onehundod did not exit after stop; killed it");
     assert!(exit_status.success(), "onehundod should exit 0 on graceful stop");
     assert!(!expected_lock.exists(), "lockfile should be cleaned up on graceful exit");
     assert!(!expected_sock.exists(), "socket should be cleaned up on graceful exit");
