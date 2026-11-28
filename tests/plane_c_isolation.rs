@@ -493,7 +493,7 @@ fn directory_watcher_and_spectator_mode_isolation_and_game_health_http_ui() {
     // Verify GET / renders session mode, trust tier, downgrade reason, FRAME_GAP counters, packs, and interactive forms
     let html_resp = http_request("GET", &format!("{}/", base), None, None, None).unwrap();
     assert_eq!(html_resp.status, 200);
-    assert!(html_resp.body.contains("OneHundo Game Health Diagnostics"));
+    assert!(html_resp.body.contains("OneHundo Game Health diagnostics"));
     assert!(html_resp.body.contains("STANDARD"));
     assert!(html_resp.body.contains("LOCAL"));
     assert!(html_resp.body.contains("save_state_load"));
@@ -501,7 +501,7 @@ fn directory_watcher_and_spectator_mode_isolation_and_game_health_http_ui() {
     assert!(html_resp.body.contains("ipc_frame_gaps_reported: 3"));
     assert!(html_resp.body.contains("sony.bloodborne.bbport.pc"));
     assert!(html_resp.body.contains("psn-provisional-bloodborne-ps4"));
-    assert!(html_resp.body.contains("Sync Now"));
+    assert!(html_resp.body.contains("Sync now"));
     assert!(html_resp.body.contains("/session/mode"));
     assert!(html_resp.body.contains("/v1/observation/import"));
     assert!(html_resp.body.contains("null (not invented)"));

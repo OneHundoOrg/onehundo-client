@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -31,12 +31,14 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn engine_in(dir: &PathBuf) -> Arc<DaemonEngine> {
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+fn engine_in(dir: &Path) -> Arc<DaemonEngine> {
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
     DaemonEngine::initialize(cfg).expect("init daemon")
 }
 

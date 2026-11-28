@@ -499,7 +499,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
     let mut launcher_rows = String::new();
     if health.launcher_games.is_empty() {
         launcher_rows.push_str(
-            "<tr><td colspan=\"6\">No external launchers (Playnite, LaunchBox, Recomp Launchers) have reported games yet.</td></tr>",
+            "<tr><td colspan=\"6\">No external launchers (Playnite, LaunchBox, recomp launchers) have reported games yet.</td></tr>",
         );
     } else {
         for lg in &health.launcher_games {
@@ -576,7 +576,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OneHundo Game Health Diagnostics</title>
+<title>OneHundo Game Health diagnostics</title>
 <style>{styles}</style>
 </head>
 <body>
@@ -592,7 +592,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </div>
   <nav aria-label="Primary">
     <a href="/" aria-current="page">Game Health</a>
-    <a href="/ui/packs">Pack Browser</a>
+    <a href="/ui/packs">Pack browser</a>
     <a href="/health">Health JSON</a>
     <a href="/packs">Packs JSON</a>
     <a href="/progression">Progression JSON</a>
@@ -601,31 +601,31 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
 
 <main id="main-content">
   <section aria-labelledby="session-card-heading">
-    <h2 id="session-card-heading">Active Session &amp; Telemetry Summary</h2>
+    <h2 id="session-card-heading">Active session &amp; telemetry summary</h2>
     <div class="grid" aria-live="polite">
       <div class="card card--strong">
-        <h3>Active Progression Mode</h3>
+        <h3>Active progression mode</h3>
         <div class="val" id="active-mode-val"><code>{active_mode}</code></div>
         <div class="meta">Game: {active_game}</div>
       </div>
       <div class="card card--strong">
-        <h3>Trust Tier &amp; Fair Play</h3>
+        <h3>Trust tier &amp; fair play</h3>
         <div class="val"><code>{active_trust}</code></div>
         <div class="meta">Downgrade: {downgrade_reason}</div>
       </div>
       <div class="card">
-        <h3>Plane A &amp; B Diagnostics</h3>
+        <h3>Plane A &amp; B diagnostics</h3>
         <div class="val">{rings_active} rings · {eval_max}us max eval</div>
         <div class="meta">shm_frame_gaps_reported: {shm_gaps} · ipc_frame_gaps_reported: {ipc_gaps} · seq_gaps: {seq_gaps} · plane_b_commits: {plane_b_commits}</div>
       </div>
       <div class="card">
-        <h3>Sync Queue &amp; Platform</h3>
+        <h3>Sync queue &amp; platform</h3>
         <div class="val">{queue_depth} pending / {synced_count} synced</div>
         <div class="meta">platform_configured: {platform_ok} · device_registered: {device_ok} · receipt: {receipt} / {acceptance}</div>
         <div class="meta">last_sync_error: {last_sync_error}</div>
       </div>
       <div class="card">
-        <h3>Installed Packs &amp; Plane C</h3>
+        <h3>Installed packs &amp; Plane C</h3>
         <div class="val">{packs_count} packs · {obs_count} observations</div>
         <div class="meta">pack_errors: {pack_errors} · watched_dirs: {watched_count} · total_frame_gaps: {total_gaps}</div>
       </div>
@@ -633,10 +633,10 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </section>
 
   <section aria-labelledby="controls-heading">
-    <h2 id="controls-heading">Local Daemon Controls</h2>
+    <h2 id="controls-heading">Local daemon controls</h2>
     <div class="controls-bar">
       <div class="panel">
-        <h3>Session Progression Mode (<code>POST /session/mode</code>)</h3>
+        <h3>Session progression mode (<code>POST /session/mode</code>)</h3>
         <p class="meta"><code>SPECTATOR</code> never mutates persistent progression; <code>ENCORE</code> preserves historical timestamps.</p>
         <div class="btn-row" role="group" aria-label="Select progression mode">
           {btn_standard}
@@ -647,16 +647,16 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
       </div>
 
       <div class="panel">
-        <h3>Cloud Sync Outbox (<code>POST /sync-now</code>)</h3>
+        <h3>Cloud sync outbox (<code>POST /sync-now</code>)</h3>
         <p class="meta">Flush durable SQLite WAL events to <code>onehundo-platform</code>.</p>
         <div class="btn-row">
-          <button type="button" id="sync-now-btn" class="primary">Sync Now</button>
+          <button type="button" id="sync-now-btn" class="primary">Sync now</button>
         </div>
         <div id="sync-status" class="status-line" role="status" aria-live="polite">Pending queue depth: {queue_depth}</div>
       </div>
 
       <div class="panel">
-        <h3>Import Plane C Observation (<code>POST /v1/observation/import</code>)</h3>
+        <h3>Import Plane C observation (<code>POST /v1/observation/import</code>)</h3>
         <form id="import-obs-form">
           <label for="obs-path">File or trophy directory path</label>
           <input id="obs-path" name="path" type="text" placeholder="/path/to/achievements.json or TROPUSR.DAT dir" required>
@@ -667,14 +667,14 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
             <label for="obs-dry-run">Dry-run preview (no SQLite write)</label>
           </div>
           <div class="btn-row">
-            <button type="submit" class="primary">Import Observation</button>
+            <button type="submit" class="primary">Import observation</button>
           </div>
         </form>
         <div id="import-status" class="status-line" role="status" aria-live="polite">Ready to import Goldberg/GSE, RPCS3/shadPS4, or .oh-obs.json files.</div>
       </div>
 
       <div class="panel">
-        <h3>Manual Watch Override (<code>POST /watches</code>)</h3>
+        <h3>Manual watch override (<code>POST /watches</code>)</h3>
         <p class="meta">Bind any non-default or portable save directory to a canonical game ID for automatic debounced evaluation.</p>
         <form id="watch-add-form">
           <label for="watch-game-id">Canonical game ID (optional for auto-match)</label>
@@ -682,8 +682,8 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
           <label for="watch-path">Save or trophy folder path</label>
           <input id="watch-path" name="path" type="text" placeholder="/home/user/.local/share/shadPS4/user/savedata/SPRJ0005" required>
           <div class="btn-row">
-            <button type="submit" class="primary">Bind Watch Folder</button>
-            <button type="button" id="watch-poll-btn">Scan Watches Now</button>
+            <button type="submit" class="primary">Bind watch folder</button>
+            <button type="button" id="watch-poll-btn">Scan watches now</button>
           </div>
         </form>
         <div id="watch-status" class="status-line" role="status" aria-live="polite">Configured watched directories: {watched_count}</div>
@@ -692,10 +692,10 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </section>
 
   <section aria-labelledby="watches-heading">
-    <h2 id="watches-heading">Manual Watch Overrides &amp; RetroArch / Launcher Bridges</h2>
+    <h2 id="watches-heading">Manual watch overrides &amp; RetroArch / launcher bridges</h2>
     <div class="grid">
       <div class="card">
-        <h3>RetroArch Network Command Bridge</h3>
+        <h3>RetroArch network command bridge</h3>
         <div class="val">{ra_state}</div>
         <div class="meta">addr: <code>{ra_addr}</code> · polls: {ra_polls} · core: {ra_system} · content: {ra_content}</div>
       </div>
@@ -704,8 +704,8 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
       <table>
         <thead>
           <tr>
-            <th scope="col">Canonical Game ID</th>
-            <th scope="col">Watched Path</th>
+            <th scope="col">Canonical game ID</th>
+            <th scope="col">Watched path</th>
             <th scope="col">Action</th>
           </tr>
         </thead>
@@ -717,9 +717,9 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
         <thead>
           <tr>
             <th scope="col">Launcher</th>
-            <th scope="col">Canonical Game ID</th>
-            <th scope="col">Matched Pack</th>
-            <th scope="col">Save / Exe Path</th>
+            <th scope="col">Canonical game ID</th>
+            <th scope="col">Matched pack</th>
+            <th scope="col">Save / exe path</th>
             <th scope="col" class="num">Completion</th>
             <th scope="col">Status</th>
           </tr>
@@ -730,7 +730,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </section>
 
   <section aria-labelledby="sessions-heading">
-    <h2 id="sessions-heading">Runtime Sessions</h2>
+    <h2 id="sessions-heading">Runtime sessions</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -739,8 +739,8 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
             <th scope="col">Pack</th>
             <th scope="col">Plane</th>
             <th scope="col">Mode</th>
-            <th scope="col">Trust Tier</th>
-            <th scope="col">Downgrade Reason</th>
+            <th scope="col">Trust tier</th>
+            <th scope="col">Downgrade reason</th>
             <th scope="col" class="num">Frames / Gaps</th>
             <th scope="col">Status</th>
           </tr>
@@ -751,19 +751,19 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </section>
 
   <section aria-labelledby="plane-a-heading">
-    <h2 id="plane-a-heading">Plane A Shared-Memory Rings</h2>
+    <h2 id="plane-a-heading">Plane A shared-memory rings</h2>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th scope="col">Session ID</th>
-            <th scope="col">SHM Ring</th>
+            <th scope="col">SHM ring</th>
             <th scope="col">State</th>
-            <th scope="col" class="num">Snapshots Consumed</th>
-            <th scope="col" class="num">FRAME_GAP Counters</th>
-            <th scope="col" class="num">CRC Errors</th>
-            <th scope="col" class="num">Poll / Eval Latency</th>
-            <th scope="col" class="num">Rules Unlocked</th>
+            <th scope="col" class="num">Snapshots consumed</th>
+            <th scope="col" class="num">FRAME_GAP counters</th>
+            <th scope="col" class="num">CRC errors</th>
+            <th scope="col" class="num">Poll / eval latency</th>
+            <th scope="col" class="num">Rules unlocked</th>
           </tr>
         </thead>
         <tbody>{ring_rows}</tbody>
@@ -772,16 +772,16 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </section>
 
   <section aria-labelledby="packs-heading">
-    <h2 id="packs-heading">Installed .onehundo Packs</h2>
+    <h2 id="packs-heading">Installed .onehundo packs</h2>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th scope="col">Pack ID</th>
             <th scope="col">Version</th>
-            <th scope="col">Mapped OAP Edition</th>
+            <th scope="col">Mapped OAP edition</th>
             <th scope="col" class="num">Achievements</th>
-            <th scope="col">Enabled Planes</th>
+            <th scope="col">Enabled planes</th>
             <th scope="col">SHA-256</th>
           </tr>
         </thead>
@@ -791,16 +791,16 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </section>
 
   <section aria-labelledby="obs-heading">
-    <h2 id="obs-heading">Recent Plane C External Observations</h2>
+    <h2 id="obs-heading">Recent Plane C external observations</h2>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th scope="col">Canonical Game ID</th>
+            <th scope="col">Canonical game ID</th>
             <th scope="col">Key</th>
             <th scope="col">Source</th>
             <th scope="col">Mode</th>
-            <th scope="col">Source Timestamp</th>
+            <th scope="col">Source timestamp</th>
             <th scope="col">Evidence / Trust</th>
             <th scope="col">Verification</th>
           </tr>
@@ -811,7 +811,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
   </section>
 
   <section aria-labelledby="notifications-heading">
-    <h2 id="notifications-heading">Recent Notifications</h2>
+    <h2 id="notifications-heading">Recent notifications</h2>
     <ul class="notif-list">{notif_items}</ul>
   </section>
 </main>

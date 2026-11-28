@@ -146,8 +146,8 @@ int main(void) {{
 
     // Check Game Health HTML & Pack Browser HTML WCAG UI endpoints
     for (route, expected_text) in [
-        ("/", "Game Health Diagnostics"),
-        ("/ui/packs", "OneHundo Pack Browser"),
+        ("/", "Game Health diagnostics"),
+        ("/ui/packs", "OneHundo pack browser"),
         ("/health", "loaded_packs_count"),
         ("/progression", "ach_cleric_beast"),
     ] {

@@ -163,7 +163,7 @@ pub fn render_pack_browser_with_state_html(
                          <th scope=\"col\">ID</th>\
                          <th scope=\"col\">Achievement</th>\
                          <th scope=\"col\" class=\"num\">Points</th>\
-                         <th scope=\"col\">Local Status</th>\
+                         <th scope=\"col\">Local status</th>\
                        </tr>\
                      </thead>\
                      <tbody>{ach_rows}</tbody>\
@@ -183,7 +183,7 @@ pub fn render_pack_browser_with_state_html(
 
     let mut err_html = String::new();
     if !errors.is_empty() {
-        err_html.push_str("<section aria-labelledby=\"err-h\"><h2 id=\"err-h\">Rejected / Invalid Packs</h2><ul class=\"err-list\">");
+        err_html.push_str("<section aria-labelledby=\"err-h\"><h2 id=\"err-h\">Rejected / invalid packs</h2><ul class=\"err-list\">");
         for (path, err) in errors {
             err_html.push_str(&format!(
                 "<li><code>{}</code>: {}</li>",
@@ -200,7 +200,7 @@ pub fn render_pack_browser_with_state_html(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OneHundo Pack Browser</title>
+<title>OneHundo pack browser</title>
 <style>
   :root {{
     --paper: #0D0D0E;
@@ -257,19 +257,19 @@ pub fn render_pack_browser_with_state_html(
 <div class="wrap">
 <header>
   <div>
-    <h1>OneHundo Pack Browser</h1>
+    <h1>OneHundo pack browser</h1>
     <div class="meta">Active progression mode: <code>{mode}</code></div>
   </div>
   <nav aria-label="Primary">
     <a href="/">Game Health</a>
-    <a href="/ui/packs" aria-current="page">Pack Browser</a>
+    <a href="/ui/packs" aria-current="page">Pack browser</a>
     <a href="/health">Health JSON</a>
     <a href="/packs">Packs JSON</a>
   </nav>
 </header>
 <main>
   <section aria-labelledby="packs-h">
-    <h2 id="packs-h">Installed &amp; Security-Validated .onehundo Packs</h2>
+    <h2 id="packs-h">Installed &amp; security-validated .onehundo packs</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -277,11 +277,11 @@ pub fn render_pack_browser_with_state_html(
             <th scope="col">Pack ID</th>
             <th scope="col">Version</th>
             <th scope="col">Title</th>
-            <th scope="col">Canonical Game ID</th>
-            <th scope="col">Mapped OAP Edition</th>
-            <th scope="col">Enabled Planes</th>
+            <th scope="col">Canonical game ID</th>
+            <th scope="col">Mapped OAP edition</th>
+            <th scope="col">Enabled planes</th>
             <th scope="col" class="num">Achievements</th>
-            <th scope="col">SHA-256 &amp; Signature</th>
+            <th scope="col">SHA-256 &amp; signature</th>
           </tr>
         </thead>
         <tbody>{rows}</tbody>

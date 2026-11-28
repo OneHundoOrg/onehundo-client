@@ -82,11 +82,13 @@ fn discovers_all_stage1_starter_packs_with_clean_titles_and_multi_matchers() {
 #[test]
 fn declarative_binary_json_ini_and_template_placeholder_safety() {
     let dir = common::temp_test_dir("decl_save");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
 
     let manifest = r#"{
@@ -215,7 +217,7 @@ fn declarative_binary_json_ini_and_template_placeholder_safety() {
     fs::write(&ini_path, "[Progress]\nCampaignClear=1\n").unwrap();
 
     let tmpl_path = save_dir.join("future_slot.sav");
-    fs::write(&tmpl_path, &[0xFF; 16]).unwrap();
+    fs::write(&tmpl_path, [0xFF; 16]).unwrap();
 
     // Check SPECTATOR non-mutation first
     let spec_res = engine
@@ -327,12 +329,14 @@ fn manual_watch_override_http_cli_and_launcher_bridge_with_retroarch_udp() {
         }
     });
 
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![packs_dir];
-    cfg.retroarch_udp_addr = Some(ra_addr.to_string());
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![packs_dir],
+        retroarch_udp_addr: Some(ra_addr.to_string()),
+        notifications_enabled: false,
+        ..Default::default()
+    };
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
 
     let shutdown = Arc::new(AtomicBool::new(false));

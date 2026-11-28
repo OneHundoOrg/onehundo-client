@@ -25,6 +25,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// (trophy IDs, stats as (key, int value), pending sync events as (kind, key, evidence class)).
+type ProofSnapshot = (Vec<String>, Vec<(String, Option<i64>)>, Vec<(String, String, String)>);
+
 fn compile_c99(src: &Path, out_bin: &Path) {
     let proto_root = common::protocol_root();
     let transport_c = proto_root.join("reference/c/transport_posix.c");
@@ -79,12 +82,14 @@ fn rcheevos_evaluator_advanced_ops_memaddr_parser_and_excessive_gap_downgrade() 
 
     // 2. Test Prior vs Delta, AddHits, OrNext, big-endian u32_be, and ExcessiveFrameGap downgrade
     let dir = common::temp_test_dir("rcheevos_ops");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
-    cfg.plane_a_max_frame_gaps_before_downgrade = 6;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        plane_a_max_frame_gaps_before_downgrade: 6,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
 
@@ -297,12 +302,14 @@ fn single_onehundo_pack_produces_identical_runtime_observed_unlocks_across_emula
     ] {
         let sub = dir.join(label);
         let sock_path = sub.join("onehundo.sock");
-        let mut cfg = DaemonConfig::default();
-        cfg.config_dir = sub.join("cfg");
-        cfg.data_dir = sub.join("data");
-        cfg.packs_dirs = vec![];
-        cfg.notifications_enabled = false;
-        cfg.shm_poll_interval_ms = 1;
+        let cfg = DaemonConfig {
+            config_dir: sub.join("cfg"),
+            data_dir: sub.join("data"),
+            packs_dirs: vec![],
+            notifications_enabled: false,
+            shm_poll_interval_ms: 1,
+            ..Default::default()
+        };
 
         let engine = DaemonEngine::initialize(cfg).expect("init daemon");
         let loaded_id = engine.load_pack_path(&pack_path).expect("load pack");
@@ -372,7 +379,7 @@ fn single_onehundo_pack_produces_identical_runtime_observed_unlocks_across_emula
             thread::sleep(Duration::from_millis(15));
         }
 
-        let (mut trophy_ids, stats_map, pending_events): (Vec<String>, Vec<(String, Option<i64>)>, Vec<(String, String, String)>) = {
+        let (mut trophy_ids, stats_map, pending_events): ProofSnapshot = {
             let db = engine.db.lock().unwrap();
             let trophies = list_trophies(&db, Some("shared.cross_runtime.chronos")).unwrap();
             for t in &trophies {
@@ -472,11 +479,13 @@ fn plane_a_contention_increments_frame_gaps_and_surfaces_in_health() {
     );
 
     let sock_path = dir.join("onehundo_contention.sock");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let mut cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
     cfg.shm_poll_interval_ms = 25; // Intentionally slow consumer to force 4-slot ring saturation
     cfg.plane_a_max_frame_gaps_before_downgrade = 5;
 
@@ -568,12 +577,14 @@ fn plane_a_spectator_non_mutation_and_save_state_downgrade_over_shm() {
     {
         let sub = dir.join("spectator");
         let sock_path = sub.join("spec.sock");
-        let mut cfg = DaemonConfig::default();
-        cfg.config_dir = sub.join("cfg");
-        cfg.data_dir = sub.join("data");
-        cfg.packs_dirs = vec![];
-        cfg.notifications_enabled = false;
-        cfg.shm_poll_interval_ms = 1;
+        let cfg = DaemonConfig {
+            config_dir: sub.join("cfg"),
+            data_dir: sub.join("data"),
+            packs_dirs: vec![],
+            notifications_enabled: false,
+            shm_poll_interval_ms: 1,
+            ..Default::default()
+        };
 
         let engine = DaemonEngine::initialize(cfg).unwrap();
         engine.load_pack_path(&pack_path).unwrap();
@@ -610,12 +621,14 @@ fn plane_a_spectator_non_mutation_and_save_state_downgrade_over_shm() {
     {
         let sub = dir.join("saveload");
         let sock_path = sub.join("save.sock");
-        let mut cfg = DaemonConfig::default();
-        cfg.config_dir = sub.join("cfg");
-        cfg.data_dir = sub.join("data");
-        cfg.packs_dirs = vec![];
-        cfg.notifications_enabled = false;
-        cfg.shm_poll_interval_ms = 1;
+        let cfg = DaemonConfig {
+            config_dir: sub.join("cfg"),
+            data_dir: sub.join("data"),
+            packs_dirs: vec![],
+            notifications_enabled: false,
+            shm_poll_interval_ms: 1,
+            ..Default::default()
+        };
 
         let engine = DaemonEngine::initialize(cfg).unwrap();
         engine.load_pack_path(&pack_path).unwrap();
@@ -794,13 +807,15 @@ fn plane_a_runtime_observed_end_to_end_cloud_sync_payload() {
     .unwrap();
 
     let sock_path = dir.join("sync.sock");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = cfg_dir;
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.platform_url = Some(format!("http://{}", mock_addr));
-    cfg.notifications_enabled = false;
-    cfg.shm_poll_interval_ms = 1;
+    let cfg = DaemonConfig {
+        config_dir: cfg_dir,
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        platform_url: Some(format!("http://{}", mock_addr)),
+        notifications_enabled: false,
+        shm_poll_interval_ms: 1,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).unwrap();
     engine.load_pack_path(&pack_path).unwrap();
