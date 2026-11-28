@@ -1,0 +1,78 @@
+# Check, clippy, tests, C harness syntax and bundled-pack validation.
+# onehundo-protocol is checked out beside this repo so ../onehundo-protocol/include
+# (C harnesses, tests/common::protocol_root) and the pack validator resolve.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Check, clippy, test, packs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: onehundo-client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: onehundo-client
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OneHundoOrg/onehundo-protocol
+          path: onehundo-protocol
+          persist-credentials: false
+
+      # dtolnay/rust-toolchain publishes no version tags; this pins its master branch.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            onehundo-client
+            onehundo-protocol/tools/onehundo-validate
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo check
+        run: cargo check --locked --all-targets
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
+
+      - name: C harness and header syntax
+        run: |
+          gcc -std=c99 -pedantic -Wall -Wextra -Werror -I../onehundo-protocol/include -fsyntax-only \
+            integrations/emulators/plane_a_emulator_harness.c \
+            integrations/static-recompilations/plane_a_recomp_harness.c \
+            integrations/native-ports/bbport/bbport_live_demo.c
+          gcc -std=c99 -pedantic -Wall -Wextra -Werror -I../onehundo-protocol/include -x c -fsyntax-only \
+            integrations/native-ports/quick/onehundo_quick.h
+
+      - name: Validate bundled packs
+        run: |
+          cargo build --locked --manifest-path ../onehundo-protocol/tools/onehundo-validate/Cargo.toml
+          validator=../onehundo-protocol/tools/onehundo-validate/target/debug/onehundo-validate
+          shopt -s nullglob
+          packs=(packs/*.onehundo)
+          if [ "${#packs[@]}" -eq 0 ]; then
+            echo "::error::no packs found in packs/"
+            exit 1
+          fi
+          for pack in "${packs[@]}"; do
+            "$validator" pack "$pack"
+          done
+          echo "Validated ${#packs[@]} packs"

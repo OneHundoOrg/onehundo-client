@@ -751,7 +751,6 @@ fn hint_matches_token(hints: &[String], compacted: &[String], token: &str) -> bo
 struct ScoredProcessCandidate<'a> {
     score: (u8, &'a str),
     pack: &'a LoadedPack,
-    result: PackMatchResult,
     display_exec: String,
 }
 
@@ -767,7 +766,6 @@ fn consider_candidate<'a>(
         *best = Some(ScoredProcessCandidate {
             score: key,
             pack,
-            result: res,
             display_exec,
         });
     }
