@@ -4,13 +4,13 @@ use onehundo_client::ipc::wire::{MSG_EVENT_ACK, MSG_EVENT_PUBLISH, MSG_GOODBYE, 
 use onehundo_client::storage::journal::{open_and_init_db, query_journal_stats};
 use onehundo_client::storage::state::{list_stats, list_trophies};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use common::{isolated_daemon_env, DaemonGuard};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn spawn_daemon(bin: &PathBuf, dir: &PathBuf, sock: &PathBuf, pack: &PathBuf) -> DaemonGuard {
+fn spawn_daemon(bin: &Path, dir: &Path, sock: &Path, pack: &Path) -> DaemonGuard {
     let mut cmd = Command::new(bin);
     isolated_daemon_env(&mut cmd, dir);
     let child = cmd
