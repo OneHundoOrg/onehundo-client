@@ -6,7 +6,7 @@ use crate::ui::desktop::theme::{
     apply_grid_theme, display_font, empty_state, grid_card, muted_label, primary_button,
     progress_bar, secondary_button, section_heading, semibold_font, status_badge, subtle_button,
     toggle_switch, wordmark_square, ERROR, INK, INK_2, INK_3, LINE, LINE_STRONG, PAPER,
-    SURFACE, SURFACE_2, TEAL, WARNING,
+    SURFACE, SURFACE_2, WARNING,
 };
 use crate::ui::desktop::tray::{
     spawn_platform_tray, TrayCommand, TrayHandle, TrayModel,
@@ -522,7 +522,8 @@ impl OneHundoApp {
         let hero_accent = if paused {
             Some(WARNING)
         } else if is_actively_tracking {
-            Some(TEAL)
+            // Status marks are ink; the tape (teal) is decoration only (DESIGN.md §2).
+            Some(INK)
         } else {
             Some(LINE_STRONG)
         };
@@ -541,7 +542,7 @@ impl OneHundoApp {
                 ui.horizontal(|ui| {
                     let (dot, _) =
                         ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
-                    ui.painter().rect_filled(dot, CornerRadius::ZERO, TEAL);
+                    ui.painter().rect_filled(dot, CornerRadius::ZERO, INK);
                     ui.label(
                         RichText::new("Tracking")
                             .font(semibold_font(13.0))
@@ -878,7 +879,7 @@ impl OneHundoApp {
                                             Vec2::splat(7.0),
                                             egui::Sense::hover(),
                                         );
-                                        ui.painter().rect_filled(dot, CornerRadius::ZERO, TEAL);
+                                        ui.painter().rect_filled(dot, CornerRadius::ZERO, INK);
                                     }
                                     ui.label(
                                         RichText::new(&g.title)
@@ -936,7 +937,7 @@ impl OneHundoApp {
             .map(|s| s.active_progression_mode)
             .unwrap_or(ProgressionMode::Standard);
 
-        grid_card(ui, if signed_in { Some(TEAL) } else { None }, |ui| {
+        grid_card(ui, if signed_in { Some(INK) } else { None }, |ui| {
             ui.set_width(ui.available_width());
             section_heading(ui, "OneHundo account");
             ui.add_space(8.0);
@@ -985,7 +986,8 @@ impl OneHundoApp {
                         } else {
                             "Connected"
                         },
-                        TEAL,
+                        // No success color: "Synced" is plain ink (DESIGN.md §2).
+                        INK,
                     );
                 });
                 ui.add_space(6.0);

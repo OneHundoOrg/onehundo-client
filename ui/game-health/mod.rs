@@ -451,7 +451,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
         for o in &health.recent_observations {
             let ts_cell = match o.source_timestamp.as_deref() {
                 Some(ts) => format!("<code>{}</code>", esc_html(ts)),
-                None => "<span class=\"badge\">null (not invented)</span>".to_string(),
+                None => "<span class=\"badge\">Date unknown</span>".to_string(),
             };
             obs_rows.push_str(&format!(
                 "<tr>\

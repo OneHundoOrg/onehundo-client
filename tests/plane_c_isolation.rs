@@ -504,7 +504,8 @@ fn directory_watcher_and_spectator_mode_isolation_and_game_health_http_ui() {
     assert!(html_resp.body.contains("Sync now"));
     assert!(html_resp.body.contains("/session/mode"));
     assert!(html_resp.body.contains("/v1/observation/import"));
-    assert!(html_resp.body.contains("null (not invented)"));
+    assert!(html_resp.body.contains("Date unknown"));
+    assert!(!html_resp.body.contains("null (not invented)"));
 
     // Verify GET /ui/packs & GET /packs
     let packs_html = http_request("GET", &format!("{}/ui/packs", base), None, None, None).unwrap();
