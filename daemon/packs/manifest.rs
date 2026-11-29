@@ -1,3 +1,4 @@
+use super::signature::{verify_pack_signature, PackVerification, TrustedKeyring};
 use crate::core::types::{is_valid_canonical_id, sha256_hex, ProgressionMode, TrustTier};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -173,13 +174,17 @@ pub struct WasmSandboxMetadata {
     pub allow_filesystem: Option<bool>,
 }
 
+/// `manifest.signature` (`signature_block` in the protocol manifest schema). Shape only: values
+/// are checked by `signature::verify_pack_signature`, which yields the pack's `PackVerification`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignatureBlock {
-    pub algorithm: String,
+    pub alg: String,
     pub key_id: String,
-    pub signature_base64: String,
+    pub signer_public_key: String,
+    pub canonicalization: String,
     pub signed_at: String,
+    pub sig: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,7 +444,8 @@ pub struct PackSummary {
     pub achievement_count: usize,
     pub pack_sha256: String,
     pub enabled_planes: Vec<String>,
-    pub signed: bool,
+    #[serde(default)]
+    pub verification: PackVerification,
     pub source_path: String,
 }
 
@@ -453,6 +459,7 @@ pub struct LoadedPack {
     pub pack_sha256: String,
     pub mapped_oap_edition: Option<String>,
     pub source_path: String,
+    pub verification: PackVerification,
 }
 
 impl LoadedPack {
@@ -497,7 +504,7 @@ impl LoadedPack {
             achievement_count: self.manifest.achievements.len(),
             pack_sha256: self.pack_sha256.clone(),
             enabled_planes,
-            signed: self.manifest.signature.is_some(),
+            verification: self.verification.clone(),
             source_path: self.source_path.clone(),
         }
     }
@@ -669,15 +676,21 @@ pub fn validate_and_parse_manifest(
             return Err("wasm_sandbox cannot allow network or filesystem".into());
         }
     }
-    if let Some(sig) = &manifest.signature {
-        if sig.algorithm != "ed25519" {
-            return Err(format!("unsupported signature algorithm '{}'", sig.algorithm));
-        }
-    }
     Ok(manifest)
 }
 
+/// Load a pack and classify its signature against the bundled keyring.
 pub fn load_pack_from_zip_bytes(bytes: &[u8], source_path: &str) -> Result<LoadedPack, String> {
+    load_pack_from_zip_bytes_with_keyring(bytes, source_path, &TrustedKeyring::bundled())
+}
+
+/// Load a pack and classify its signature against `keyring`. A pack with an invalid signature
+/// still loads (like an unsigned one) but is reported as `InvalidSignature`, never as signed.
+pub fn load_pack_from_zip_bytes_with_keyring(
+    bytes: &[u8],
+    source_path: &str,
+    keyring: &TrustedKeyring,
+) -> Result<LoadedPack, String> {
     let entries = super::zip_safe::read_and_validate_zip(bytes)?;
     let manifest_bytes = entries
         .get("manifest.json")
@@ -685,6 +698,7 @@ pub fn load_pack_from_zip_bytes(bytes: &[u8], source_path: &str) -> Result<Loade
     let manifest_str = std::str::from_utf8(manifest_bytes)
         .map_err(|_| "manifest.json is not valid UTF-8".to_string())?;
     let manifest = validate_and_parse_manifest(manifest_str, Some(&entries))?;
+    let verification = verify_pack_signature(manifest_str, &entries, keyring);
 
     let mut semantic_rules = Vec::new();
     let mut memory_rules = Vec::new();
@@ -750,5 +764,6 @@ pub fn load_pack_from_zip_bytes(bytes: &[u8], source_path: &str) -> Result<Loade
         pack_sha256,
         mapped_oap_edition,
         source_path: source_path.to_string(),
+        verification,
     })
 }

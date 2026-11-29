@@ -1,6 +1,7 @@
 use crate::core::types::{
     EventKind, EvidenceClass, ProgressionMode, TrustTier, VerificationState,
 };
+use crate::core::trust::{derive_trust_classification, EventProvenance, SourceKind};
 use crate::packs::manifest::{LoadedPack, SemanticRule};
 use crate::storage::journal::{insert_journal_event_tx, JournalEventInput};
 use crate::storage::state::{apply_stat_update_tx, record_trophy_unlock_tx};
@@ -67,15 +68,25 @@ fn eval_cmp(val: i64, op: &str, threshold: i64) -> bool {
     }
 }
 
+/// The session-derived inputs of one Plane B commit.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaneBCommitContext {
+    pub mode: ProgressionMode,
+    pub trust: TrustTier,
+    /// A known session with no fair-play violation; false for events outside any session.
+    pub session_fair_play_clean: bool,
+}
+
 pub fn evaluate_and_commit_plane_b(
     conn: &mut Connection,
     pack: Option<&LoadedPack>,
     ev: &SemanticEventPayload,
     occurred_at: &str,
-    effective_mode: ProgressionMode,
-    effective_trust: TrustTier,
+    ctx: PlaneBCommitContext,
     raw_payload: &str,
 ) -> Result<SemanticCommitOutcome, String> {
+    let effective_mode = ctx.mode;
+    let effective_trust = ctx.trust;
     let event_kind = EventKind::from_str_strict(&ev.event_type)
         .ok_or_else(|| format!("unsupported event_type '{}'", ev.event_type))?;
     if ev.sequence_number < 1 {
@@ -115,6 +126,7 @@ pub fn evaluate_and_commit_plane_b(
         TrustTier::Competitive => VerificationState::Pending,
     };
 
+    let provenance = EventProvenance::with_pack(SourceKind::LiveRuntime, pack);
     let journal_input = JournalEventInput {
         producer_id: ev.producer_id.clone(),
         session_id: ev.session_id.clone(),
@@ -132,6 +144,14 @@ pub fn evaluate_and_commit_plane_b(
         evidence_class,
         verification_state: effective_verification,
         raw_payload: raw_payload.to_string(),
+        trust_classification: derive_trust_classification(
+            event_kind,
+            evidence_class,
+            effective_verification,
+            &provenance,
+            ctx.session_fair_play_clean,
+        ),
+        provenance,
     };
 
     // Begin IMMEDIATE transaction for strict Commit-Before-Ack durability

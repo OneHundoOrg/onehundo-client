@@ -1,6 +1,8 @@
 use super::types::{
     is_valid_uuid, now_rfc3339, FairPlayViolation, IngestionPlane, ProgressionMode, TrustTier,
 };
+use super::trust::TrustClassification;
+use crate::packs::signature::PackVerificationStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -21,11 +23,46 @@ pub struct SessionInfo {
     pub evaluation_incomplete: bool,
     pub started_at: String,
     pub active: bool,
+    /// Verification of the matched pack's signature, when a pack matched.
+    #[serde(default)]
+    pub pack_verification: Option<PackVerificationStatus>,
+    /// First fair-play violation in this session, recorded whatever the trust tier.
+    #[serde(default)]
+    pub fair_play_violation: Option<String>,
+    /// What this session's live unlocks are classified as (`core::trust`).
+    #[serde(default)]
+    pub trust_classification: TrustClassification,
 }
 
 impl SessionInfo {
     pub fn is_downgraded(&self) -> bool {
         self.active_trust_tier < self.initial_trust_tier
+    }
+
+    pub fn is_fair_play_clean(&self) -> bool {
+        self.fair_play_violation.is_none()
+    }
+
+    /// Live plane + trusted-key pack + no fair-play violation. Individual events still need
+    /// live evidence and a non-`REJECTED` state (`core::trust::derive_trust_classification`).
+    pub fn refresh_trust_classification(&mut self) {
+        let live = matches!(
+            self.ingestion_plane,
+            IngestionPlane::MemoryArena | IngestionPlane::SemanticEvent
+        );
+        self.trust_classification = if live
+            && self.pack_verification == Some(PackVerificationStatus::VerifiedTrustedKey)
+            && self.is_fair_play_clean()
+        {
+            TrustClassification::Trusted
+        } else {
+            TrustClassification::SelfReported
+        };
+    }
+
+    pub fn set_pack_verification(&mut self, status: Option<PackVerificationStatus>) {
+        self.pack_verification = status;
+        self.refresh_trust_classification();
     }
 }
 
@@ -75,6 +112,9 @@ impl SessionManager {
             evaluation_incomplete: false,
             started_at: now_rfc3339(),
             active: true,
+            pack_verification: None,
+            fair_play_violation: None,
+            trust_classification: TrustClassification::SelfReported,
         };
         self.sessions.insert(sid, info.clone());
         info
@@ -117,6 +157,11 @@ impl SessionManager {
         violation: FairPlayViolation,
     ) -> Option<(TrustTier, TrustTier, String)> {
         let s = self.sessions.get_mut(session_id)?;
+        // Any violation makes the session's unlocks SELF_REPORTED, even in a LOCAL session.
+        if s.fair_play_violation.is_none() {
+            s.fair_play_violation = Some(violation.as_str().to_string());
+        }
+        s.refresh_trust_classification();
         let prev = s.active_trust_tier;
         if prev > TrustTier::Local {
             s.active_trust_tier = TrustTier::Local;

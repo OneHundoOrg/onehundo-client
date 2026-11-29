@@ -2,6 +2,8 @@ mod common;
 
 use onehundo_client::core::config::{redact_secrets, Credentials, DaemonConfig};
 use onehundo_client::core::engine::DaemonEngine;
+use onehundo_client::core::trust::{EventProvenance, SourceKind, TrustClassification};
+use onehundo_client::packs::signature::PackVerificationStatus;
 use onehundo_client::diagnostics::server::start_health_http_server;
 use onehundo_client::ipc::unix_socket::start_unix_ipc_server;
 use onehundo_client::storage::journal::{
@@ -211,6 +213,13 @@ fn cloud_sync_openapi_contract_receipt_vs_acceptance_and_secret_redaction() {
                 evidence_class: onehundo_client::core::types::EvidenceClass::DirectIntegrationEvent,
                 verification_state: onehundo_client::core::types::VerificationState::Verified,
                 raw_payload: "{}".into(),
+                trust_classification: TrustClassification::Trusted,
+                provenance: EventProvenance {
+                    pack_id: Some("sony.bloodborne.bbport.pc".into()),
+                    pack_sha256: Some("a".repeat(64)),
+                    pack_verification: Some(PackVerificationStatus::VerifiedTrustedKey),
+                    ..EventProvenance::new(SourceKind::LiveRuntime)
+                },
             },
         )
         .unwrap();
@@ -233,6 +242,8 @@ fn cloud_sync_openapi_contract_receipt_vs_acceptance_and_secret_redaction() {
                 evidence_class: onehundo_client::core::types::EvidenceClass::DirectIntegrationEvent,
                 verification_state: onehundo_client::core::types::VerificationState::Unverified,
                 raw_payload: "{}".into(),
+                trust_classification: TrustClassification::SelfReported,
+                provenance: EventProvenance::new(SourceKind::LiveRuntime),
             },
         )
         .unwrap();
@@ -313,6 +324,13 @@ fn cloud_sync_openapi_contract_receipt_vs_acceptance_and_secret_redaction() {
                         assert!(evs[0].get("int_value").is_none());
                         assert!(evs[0].get("float_value").is_none());
                         assert!(evs[0].get("string_value").is_none());
+                        // Trust classification and provenance travel with every event.
+                        assert_eq!(evs[0]["trust_classification"], "TRUSTED");
+                        assert_eq!(evs[0]["provenance"]["source_kind"], "LIVE_RUNTIME");
+                        assert_eq!(evs[0]["provenance"]["pack_verification"], "VERIFIED_TRUSTED_KEY");
+                        assert_eq!(evs[0]["provenance"]["pack_id"], "sony.bloodborne.bbport.pc");
+                        assert_eq!(evs[1]["trust_classification"], "SELF_REPORTED");
+                        assert!(evs[1]["provenance"].get("pack_id").is_none());
                         (
                             "200 OK",
                             serde_json::json!({

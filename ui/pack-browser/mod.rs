@@ -33,11 +33,7 @@ pub fn render_pack_browser_with_state_html(
     } else {
         for p in packs {
             let sum = p.summary();
-            let signed = if sum.signed {
-                "Signed (Ed25519)"
-            } else {
-                "Unsigned / Local"
-            };
+            let signed = sum.verification.display_line();
             rows.push_str(&format!(
                 "<tr>\
                  <td><code>{}</code></td>\
@@ -57,7 +53,7 @@ pub fn render_pack_browser_with_state_html(
                 esc_html(&sum.enabled_planes.join(", ")),
                 sum.achievement_count,
                 esc_html(&sum.pack_sha256),
-                esc_html(signed),
+                esc_html(&signed),
             ));
 
             // Map persistent trophies + journal observations for this pack's canonical_game_id

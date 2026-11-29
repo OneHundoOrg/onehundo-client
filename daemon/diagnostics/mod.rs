@@ -149,6 +149,9 @@ pub struct GameHealthSnapshot {
     pub rejected_events_count: u64,
     pub total_frame_gaps: u64,
     pub observations_imported: u64,
+    /// Journaled events classified `TRUSTED` (`core::trust`); the rest are `SELF_REPORTED`.
+    #[serde(default)]
+    pub trusted_events_count: u64,
     pub last_receipt_status: Option<String>,
     pub last_acceptance_status: Option<String>,
     pub sync: SyncTelemetry,

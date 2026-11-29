@@ -1,3 +1,4 @@
+use crate::core::trust::{EventProvenance, TrustClassification};
 use crate::core::types::{
     now_unix_secs, AcceptanceStatus, EventKind, EvidenceClass, ProgressionMode, ReceiptStatus,
     TrustTier, VerificationState,
@@ -24,6 +25,9 @@ pub struct JournalEventInput {
     pub evidence_class: EvidenceClass,
     pub verification_state: VerificationState,
     pub raw_payload: String,
+    /// Derived by `core::trust::derive_trust_classification`; never changes the four dimensions.
+    pub trust_classification: TrustClassification,
+    pub provenance: EventProvenance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +48,9 @@ pub struct PendingSyncRow {
     pub trust_tier: String,
     pub evidence_class: String,
     pub verification_state: String,
+    pub trust_classification: TrustClassification,
+    /// `None` for rows journaled before provenance existed (synced as `SELF_REPORTED`).
+    pub provenance: Option<EventProvenance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +61,8 @@ pub struct JournalStats {
     pub rejected_count: u64,
     pub total_frame_gaps: u64,
     pub observation_count: u64,
+    #[serde(default)]
+    pub trusted_count: u64,
     pub last_receipt_status: Option<String>,
     pub last_acceptance_status: Option<String>,
 }
@@ -93,6 +102,8 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             evidence_class      TEXT NOT NULL,
             verification_state  TEXT NOT NULL,
             raw_payload         TEXT NOT NULL,
+            trust_classification TEXT NOT NULL DEFAULT 'SELF_REPORTED',
+            provenance_json     TEXT,
             sync_state          TEXT NOT NULL DEFAULT 'PENDING',
             receipt_status      TEXT,
             acceptance_status   TEXT,
@@ -184,8 +195,33 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
         ",
     )
     .map_err(|e| format!("failed to initialize SQLite schema: {}", e))?;
+    migrate_event_journal_trust_columns(&conn)?;
 
     Ok(conn)
+}
+
+/// Journals created before trust classification lack its two columns; old rows stay
+/// `SELF_REPORTED` with no provenance (never reclassified).
+fn migrate_event_journal_trust_columns(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_table_info('event_journal')")
+        .map_err(|e| format!("failed reading event_journal columns: {}", e))?;
+    let columns: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("failed reading event_journal columns: {}", e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("failed reading event_journal columns: {}", e))?;
+    if !columns.iter().any(|c| c == "trust_classification") {
+        conn.execute_batch(
+            "ALTER TABLE event_journal ADD COLUMN trust_classification TEXT NOT NULL DEFAULT 'SELF_REPORTED';",
+        )
+        .map_err(|e| format!("failed adding trust_classification column: {}", e))?;
+    }
+    if !columns.iter().any(|c| c == "provenance_json") {
+        conn.execute_batch("ALTER TABLE event_journal ADD COLUMN provenance_json TEXT;")
+            .map_err(|e| format!("failed adding provenance_json column: {}", e))?;
+    }
+    Ok(())
 }
 
 pub fn insert_journal_event_tx(
@@ -193,14 +229,16 @@ pub fn insert_journal_event_tx(
     ev: &JournalEventInput,
 ) -> Result<bool, String> {
     let now = now_unix_secs();
+    let provenance_json = serde_json::to_string(&ev.provenance)
+        .map_err(|e| format!("failed encoding provenance: {}", e))?;
     let rows = tx
         .execute(
             "INSERT OR IGNORE INTO event_journal (
                 producer_id, session_id, sequence_number, idempotency_key,
                 canonical_game_id, event_kind, key, int_value, float_value, string_value,
                 occurred_at, progression_mode, trust_tier, evidence_class, verification_state,
-                raw_payload, sync_state, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'PENDING', ?17)",
+                raw_payload, trust_classification, provenance_json, sync_state, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 'PENDING', ?19)",
             params![
                 ev.producer_id,
                 ev.session_id,
@@ -218,6 +256,8 @@ pub fn insert_journal_event_tx(
                 ev.evidence_class.as_str(),
                 ev.verification_state.as_str(),
                 ev.raw_payload,
+                ev.trust_classification.as_str(),
+                provenance_json,
                 now
             ],
         )
@@ -261,7 +301,8 @@ pub fn fetch_pending_sync_events(
         .prepare(
             "SELECT id, idempotency_key, canonical_game_id, producer_id, session_id,
                     sequence_number, event_kind, key, int_value, float_value, string_value,
-                    occurred_at, progression_mode, trust_tier, evidence_class, verification_state
+                    occurred_at, progression_mode, trust_tier, evidence_class, verification_state,
+                    trust_classification, provenance_json
              FROM event_journal
              WHERE sync_state = 'PENDING'
              ORDER BY id ASC
@@ -288,6 +329,11 @@ pub fn fetch_pending_sync_events(
                 trust_tier: r.get(13)?,
                 evidence_class: r.get(14)?,
                 verification_state: r.get(15)?,
+                trust_classification: TrustClassification::from_str_strict(&r.get::<_, String>(16)?)
+                    .unwrap_or_default(),
+                provenance: r
+                    .get::<_, Option<String>>(17)?
+                    .and_then(|json| serde_json::from_str(&json).ok()),
             })
         })
         .map_err(|e| format!("failed executing outbox query: {}", e))?;
@@ -377,6 +423,13 @@ pub fn query_journal_stats(conn: &Connection) -> Result<JournalStats, String> {
             r.get::<_, i64>(0)
         })
         .map_err(|e| e.to_string())? as u64;
+    let trusted_count: u64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM event_journal WHERE trust_classification = 'TRUSTED'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| e.to_string())? as u64;
 
     let last_receipt_status: Option<String> = conn
         .query_row(
@@ -402,6 +455,7 @@ pub fn query_journal_stats(conn: &Connection) -> Result<JournalStats, String> {
         rejected_count,
         total_frame_gaps,
         observation_count,
+        trusted_count,
         last_receipt_status,
         last_acceptance_status,
     })

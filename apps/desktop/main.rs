@@ -10,6 +10,7 @@ use onehundo_client::observation::external_importers::{
     ObservationImportSummary,
 };
 use onehundo_client::packs::matcher::PackRegistry;
+use onehundo_client::packs::signature::{PackVerification, PackVerificationStatus};
 use onehundo_client::storage::journal::open_and_init_db;
 use onehundo_client::sync::http::http_request;
 use onehundo_client::ui::desktop::launch_desktop_gui;
@@ -110,7 +111,7 @@ fn run_packs(args: &[String]) {
 
     // Offline fallback: inspect local packs directory directly
     let packs_dir = default_data_dir().join("packs");
-    let mut reg = PackRegistry::new();
+    let mut reg = PackRegistry::for_config(&default_config_dir(), None);
     let _ = reg.discover_in_dir(&packs_dir);
     let summaries = reg.summaries();
     if json_out {
@@ -127,13 +128,14 @@ fn run_packs(args: &[String]) {
     } else {
         for s in summaries {
             println!(
-                "{}  v{}  game={}  edition={}  achievements={}  sha256={}",
+                "{}  v{}  game={}  edition={}  achievements={}  sha256={}  signature={}",
                 s.pack_id,
                 s.pack_version.as_deref().unwrap_or("-"),
                 s.canonical_game_id,
                 s.mapped_oap_edition.as_deref().unwrap_or("unmapped"),
                 s.achievement_count,
-                s.pack_sha256
+                s.pack_sha256,
+                signature_column(&s.verification)
             );
         }
     }
@@ -145,16 +147,34 @@ fn print_pack_summaries_json(summaries: &[serde_json::Value]) {
         return;
     }
     for s in summaries {
+        let verification: PackVerification =
+            serde_json::from_value(s["verification"].clone()).unwrap_or_default();
         println!(
-            "{}  v{}  game={}  edition={}  achievements={}  sha256={}",
+            "{}  v{}  game={}  edition={}  achievements={}  sha256={}  signature={}",
             s["pack_id"].as_str().unwrap_or("-"),
             s["pack_version"].as_str().unwrap_or("-"),
             s["canonical_game_id"].as_str().unwrap_or("-"),
             s["mapped_oap_edition"].as_str().unwrap_or("unmapped"),
             s["achievement_count"].as_u64().unwrap_or(0),
-            s["pack_sha256"].as_str().unwrap_or("-")
+            s["pack_sha256"].as_str().unwrap_or("-"),
+            signature_column(&verification)
         );
     }
+}
+
+/// `STATUS[:key_id][ (detail)]` for the `packs` listing.
+fn signature_column(v: &PackVerification) -> String {
+    let mut out = v.status.as_str().to_string();
+    if let Some(key_id) = &v.key_id {
+        out.push(':');
+        out.push_str(key_id);
+    }
+    if v.status == PackVerificationStatus::InvalidSignature {
+        if let Some(detail) = &v.detail {
+            out.push_str(&format!(" ({})", detail));
+        }
+    }
+    out
 }
 
 fn run_mode(args: &[String]) {

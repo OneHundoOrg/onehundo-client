@@ -12,6 +12,7 @@ use onehundo_client::evaluation::memory_arena::{
 use onehundo_client::ipc::unix_socket::start_unix_ipc_server;
 use onehundo_client::packs::manifest::{LoadedPack, MemoryConditionSpec, MemoryRule};
 use onehundo_client::packs::matcher::MatchQuery;
+use onehundo_client::packs::signature::PackVerification;
 use onehundo_client::storage::journal::{fetch_pending_sync_events, query_journal_stats};
 use onehundo_client::storage::state::{list_stats, list_trophies};
 use std::collections::HashMap;
@@ -202,6 +203,7 @@ fn rcheevos_evaluator_advanced_ops_memaddr_parser_and_excessive_gap_downgrade() 
         pack_sha256: "0".repeat(64),
         mapped_oap_edition: None,
         source_path: "in-memory".into(),
+        verification: PackVerification::unsigned(),
     });
 
     let sid = "aaaaaaaa-1111-4111-8111-111111111111".to_string();

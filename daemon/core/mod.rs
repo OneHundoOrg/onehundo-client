@@ -5,4 +5,5 @@ pub mod lockfile;
 pub mod process_monitor;
 pub mod runner;
 pub mod session;
+pub mod trust;
 pub mod types;

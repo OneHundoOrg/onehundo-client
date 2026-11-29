@@ -1,4 +1,5 @@
-use super::manifest::{load_pack_from_zip_bytes, LoadedPack, MatcherType, PackSummary};
+use super::manifest::{load_pack_from_zip_bytes_with_keyring, LoadedPack, MatcherType, PackSummary};
+use super::signature::TrustedKeyring;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -28,10 +29,17 @@ pub struct PackMatchResult {
     pub precedence_rank: u8,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PackRegistry {
     packs_by_id: HashMap<String, LoadedPack>,
     load_errors: Vec<(String, String)>,
+    keyring: TrustedKeyring,
+}
+
+impl Default for PackRegistry {
+    fn default() -> Self {
+        Self::with_keyring(TrustedKeyring::bundled())
+    }
 }
 
 /// Pure-Rust case-insensitive glob matcher supporting `**`, `*`, and `?` over normalized `/` paths.
@@ -90,8 +98,35 @@ fn executable_matches(matcher_val: &str, query_val: &str) -> bool {
 }
 
 impl PackRegistry {
+    /// Registry that classifies pack signatures against the bundled keyring.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_keyring(keyring: TrustedKeyring) -> Self {
+        Self {
+            packs_by_id: HashMap::new(),
+            load_errors: Vec::new(),
+            keyring,
+        }
+    }
+
+    /// Registry using the bundled keyring plus `<config_dir>/trusted-keys.json` (or
+    /// `keyring_path` when given). A malformed keyring file is reported in `load_errors`.
+    pub fn for_config(config_dir: &Path, keyring_path: Option<&Path>) -> Self {
+        let path = keyring_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| config_dir.join(super::signature::TRUSTED_KEYS_FILE));
+        let (keyring, err) = TrustedKeyring::bundled_with_overlay(&path);
+        let mut reg = Self::with_keyring(keyring);
+        if let Some(e) = err {
+            reg.load_errors.push((path.display().to_string(), e));
+        }
+        reg
+    }
+
+    pub fn keyring(&self) -> &TrustedKeyring {
+        &self.keyring
     }
 
     pub fn discover_in_dir(&mut self, dir: &Path) -> usize {
@@ -120,7 +155,7 @@ impl PackRegistry {
     pub fn load_pack_file(&mut self, path: &Path) -> Result<String, String> {
         let bytes = fs::read(path)
             .map_err(|e| format!("failed to read '{}': {}", path.display(), e))?;
-        let pack = load_pack_from_zip_bytes(&bytes, &path.display().to_string())?;
+        let pack = load_pack_from_zip_bytes_with_keyring(&bytes, &path.display().to_string(), &self.keyring)?;
         let id = pack.manifest.pack_id.clone();
         self.packs_by_id.insert(id.clone(), pack);
         Ok(id)

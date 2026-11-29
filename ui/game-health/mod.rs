@@ -311,6 +311,28 @@ const SHARED_STYLES: &str = r#"
   }
 "#;
 
+/// "Trusted", or "Self-reported" with the first reason it isn't trusted (`core::trust`).
+fn session_classification_text(s: &crate::core::session::SessionInfo) -> String {
+    use crate::core::trust::TrustClassification;
+    use crate::core::types::IngestionPlane;
+    use crate::packs::signature::PackVerificationStatus;
+    if s.trust_classification == TrustClassification::Trusted {
+        return TrustClassification::Trusted.label().to_string();
+    }
+    let reason = if s.ingestion_plane == IngestionPlane::ExternalObservation {
+        "file import".to_string()
+    } else if let Some(v) = &s.fair_play_violation {
+        format!("fair-play violation: {}", v)
+    } else {
+        match s.pack_verification {
+            None => "no pack matched".to_string(),
+            Some(PackVerificationStatus::VerifiedTrustedKey) => "not a live session".to_string(),
+            Some(status) => format!("pack {}", status.label().to_lowercase()),
+        }
+    };
+    format!("{} ({})", TrustClassification::SelfReported.label(), reason)
+}
+
 /// Render a Swiss/Grid dark-only, WCAG 2.2 AAA compliant Game Health local control center.
 /// - Zero secrets exposed (`api_key` and `device_token` are never present in `GameHealthSnapshot`).
 /// - Semantic HTML landmarks, visible focus rings, `prefers-reduced-motion`, tabular numerals.
@@ -338,10 +360,14 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
         ),
     };
 
+    let active_classification = primary_session
+        .map(session_classification_text)
+        .unwrap_or_else(|| "Self-reported (no session)".to_string());
+
     let mut session_rows = String::new();
     if health.sessions.is_empty() {
         session_rows.push_str(
-            "<tr><td colspan=\"8\">No active or historical runtime sessions recorded yet.</td></tr>",
+            "<tr><td colspan=\"9\">No active or historical runtime sessions recorded yet.</td></tr>",
         );
     } else {
         for s in &health.sessions {
@@ -362,6 +388,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
                  <td><code>{}</code></td>\
                  <td><code>{}</code></td>\
                  <td>{}</td>\
+                 <td>{}</td>\
                  <td class=\"num\">{} (gaps: {})</td>\
                  <td>{}</td>\
                  </tr>",
@@ -371,6 +398,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
                 esc_html(s.progression_mode.as_str()),
                 esc_html(s.active_trust_tier.as_str()),
                 esc_html(s.downgrade_reason.as_deref().unwrap_or("None")),
+                esc_html(&session_classification_text(s)),
                 s.frame_snapshots_evaluated,
                 s.frame_gaps_recorded,
                 status_badge,
@@ -419,7 +447,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
     let mut pack_rows = String::new();
     if health.installed_packs.is_empty() {
         pack_rows.push_str(
-            "<tr><td colspan=\"6\">No .onehundo packs discovered in configured pack directories.</td></tr>",
+            "<tr><td colspan=\"7\">No .onehundo packs discovered in configured pack directories.</td></tr>",
         );
     } else {
         for p in &health.installed_packs {
@@ -431,6 +459,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
                  <td class=\"num\">{}</td>\
                  <td>{}</td>\
                  <td><code>{}</code></td>\
+                 <td>{}</td>\
                  </tr>",
                 esc_html(&p.pack_id),
                 esc_html(p.pack_version.as_deref().unwrap_or("—")),
@@ -438,6 +467,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
                 p.achievement_count,
                 esc_html(&p.enabled_planes.join(", ")),
                 esc_html(&p.pack_sha256),
+                esc_html(&p.verification.display_line()),
             ));
         }
     }
@@ -612,6 +642,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
         <h3>Trust tier &amp; fair play</h3>
         <div class="val"><code>{active_trust}</code></div>
         <div class="meta">Downgrade: {downgrade_reason}</div>
+        <div class="meta">Unlock classification: {active_classification} · trusted events: {trusted_events} / {total_events}</div>
       </div>
       <div class="card">
         <h3>Plane A &amp; B diagnostics</h3>
@@ -741,6 +772,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
             <th scope="col">Mode</th>
             <th scope="col">Trust tier</th>
             <th scope="col">Downgrade reason</th>
+            <th scope="col">Unlocks count as</th>
             <th scope="col" class="num">Frames / Gaps</th>
             <th scope="col">Status</th>
           </tr>
@@ -783,6 +815,7 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
             <th scope="col" class="num">Achievements</th>
             <th scope="col">Enabled planes</th>
             <th scope="col">SHA-256</th>
+            <th scope="col">Signature</th>
           </tr>
         </thead>
         <tbody>{pack_rows}</tbody>
@@ -987,6 +1020,9 @@ pub fn render_game_health_html(health: &GameHealthSnapshot) -> String {
         ipc_gaps = ipc_gaps_total,
         seq_gaps = health.plane_a.total_sequence_gaps,
         plane_b_commits = health.plane_b_events_committed,
+        active_classification = esc_html(&active_classification),
+        trusted_events = health.trusted_events_count,
+        total_events = health.total_journal_events,
         queue_depth = health.sync_queue_depth,
         synced_count = health.synced_events_count,
         platform_ok = health.sync.platform_configured,

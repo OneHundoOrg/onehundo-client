@@ -17,6 +17,7 @@ use crate::core::types::{
     now_rfc3339, now_unix_secs, EventKind, EvidenceClass, ProgressionMode, TrustTier,
     VerificationState,
 };
+use crate::core::trust::{EventProvenance, SourceKind, TrustClassification};
 use crate::packs::matcher::PackRegistry;
 use crate::storage::journal::{insert_journal_event_tx, JournalEventInput};
 use crate::storage::state::{apply_stat_update_tx, record_trophy_unlock_tx};
@@ -242,9 +243,32 @@ pub fn validate_observation_record(rec: &ObservationRecord) -> Result<(), String
     Ok(())
 }
 
+/// Plane C records may say `trust_classification: "SELF_REPORTED"` and nothing else
+/// (`observation-record.schema.json`); the value is implied, so it is checked and dropped here.
+fn strip_plane_c_trust_classification(val: &mut serde_json::Value) -> Result<(), String> {
+    let objects: Vec<&mut serde_json::Value> = match val {
+        serde_json::Value::Array(items) => items.iter_mut().collect(),
+        other => vec![other],
+    };
+    for obj in objects {
+        if let Some(map) = obj.as_object_mut() {
+            if let Some(v) = map.remove("trust_classification") {
+                if v.as_str() != Some(TrustClassification::SelfReported.as_str()) {
+                    return Err(format!(
+                        "Plane C trust_classification must be SELF_REPORTED (got {})",
+                        v
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn parse_observation_json_str(json_str: &str) -> Result<Vec<ObservationRecord>, String> {
-    let val: serde_json::Value = serde_json::from_str(json_str)
+    let mut val: serde_json::Value = serde_json::from_str(json_str)
         .map_err(|e| format!("invalid observation JSON: {}", e))?;
+    strip_plane_c_trust_classification(&mut val)?;
     let records: Vec<ObservationRecord> = match val {
         serde_json::Value::Array(_) => serde_json::from_value(val)
             .map_err(|e| format!("invalid observation array: {}", e))?,
@@ -266,9 +290,20 @@ pub fn parse_observation_json_str(json_str: &str) -> Result<Vec<ObservationRecor
 
 /// Import validated Plane C observation records directly into `observation_journal`
 /// and outbox `event_journal` without ever passing through runtime evaluators.
+/// Records read from disk: `FILE_IMPORT`, always `SELF_REPORTED`.
 pub fn import_observation_records(
     conn: &mut Connection,
     records: &[ObservationRecord],
+) -> Result<ObservationImportSummary, String> {
+    import_observation_records_with_source(conn, records, SourceKind::FileImport)
+}
+
+/// Like `import_observation_records`, naming how the records reached the daemon
+/// (`FileImport` or `Manual`). Plane C is always `SELF_REPORTED`, whatever the source.
+pub fn import_observation_records_with_source(
+    conn: &mut Connection,
+    records: &[ObservationRecord],
+    source_kind: SourceKind,
 ) -> Result<ObservationImportSummary, String> {
     for r in records {
         validate_observation_record(r)?;
@@ -359,6 +394,8 @@ pub fn import_observation_records(
             evidence_class: rec.evidence_class,
             verification_state: rec.verification_state,
             raw_payload: raw_json,
+            trust_classification: TrustClassification::SelfReported,
+            provenance: EventProvenance::new(source_kind),
         };
         let _ = insert_journal_event_tx(&tx, &j_ev)?;
 

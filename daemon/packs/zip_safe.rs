@@ -131,6 +131,10 @@ pub fn read_and_validate_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
         }
 
         let is_dir = validate_entry_path(&name)?;
+        if !is_dir && entries.contains_key(&name) {
+            // Two readers could pick different copies; a signature would cover only one.
+            return Err(format!("duplicate archive entry rejected: {}", name));
+        }
 
         if uncomp_size > MAX_SINGLE_ENTRY_BYTES {
             return Err(format!(

@@ -1,4 +1,5 @@
 use crate::core::config::{generate_uuid_v4, redact_secrets, save_credentials, Credentials};
+use crate::core::trust::{EventProvenance, TrustClassification};
 use crate::core::types::{AcceptanceStatus, ReceiptStatus, VerificationState, PROTOCOL_VERSION};
 use crate::storage::journal::{fetch_pending_sync_events, mark_event_sync_outcome};
 use crate::sync::http::http_request;
@@ -54,6 +55,10 @@ struct SyncEventEnvelope<'a> {
     trust_tier: &'a str,
     evidence_class: &'a str,
     verification_state: &'a str,
+    /// Advisory: the platform re-derives it and never upgrades `SELF_REPORTED`.
+    trust_classification: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance: Option<&'a EventProvenance>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +75,9 @@ pub struct SyncEventResult {
     pub verification_state: VerificationState,
     #[serde(default)]
     pub rejection_reason: Option<String>,
+    /// The platform's own classification (absent from older servers).
+    #[serde(default)]
+    pub trust_classification: Option<TrustClassification>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -210,6 +218,8 @@ pub fn sync_pending_batch(
             trust_tier: &r.trust_tier,
             evidence_class: &r.evidence_class,
             verification_state: &r.verification_state,
+            trust_classification: r.trust_classification.as_str(),
+            provenance: r.provenance.as_ref(),
         })
         .collect();
 

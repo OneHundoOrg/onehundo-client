@@ -2,6 +2,7 @@ use crate::core::types::{
     now_rfc3339, EventKind, EvidenceClass, LifecycleSignal, ProgressionMode, TrustTier,
     VerificationState,
 };
+use crate::core::trust::{derive_trust_classification, EventProvenance, SourceKind};
 use crate::packs::manifest::{LoadedPack, MemoryConditionSpec, MemoryRule};
 use crate::storage::journal::{insert_journal_event_tx, record_frame_gap_db, JournalEventInput};
 use crate::storage::state::{
@@ -40,6 +41,10 @@ pub struct MemoryArenaEvaluatorState {
     pub rules: HashMap<String, RuleEvalProgress>,
     #[serde(default)]
     pub stat_last_values: HashMap<String, i64>,
+    /// Set by the engine before each frame from the session's fair-play state; false (so
+    /// `SELF_REPORTED`) unless a clean, known session vouches for it. Never checkpointed.
+    #[serde(skip)]
+    pub session_fair_play_clean: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +339,7 @@ impl MemoryArenaEvaluatorState {
             evaluation_incomplete: false,
             rules: HashMap::new(),
             stat_last_values: HashMap::new(),
+            session_fair_play_clean: false,
         }
     }
 
@@ -542,6 +548,7 @@ impl MemoryArenaEvaluatorState {
                 TrustTier::Competitive => VerificationState::Pending,
             };
 
+            let provenance = EventProvenance::with_pack(SourceKind::LiveRuntime, pack);
             let tx = conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| e.to_string())?;
@@ -574,6 +581,14 @@ impl MemoryArenaEvaluatorState {
                         stat.event_kind.as_str(),
                         stat.int_value
                     ),
+                    trust_classification: derive_trust_classification(
+                        stat.event_kind,
+                        EvidenceClass::RuntimeObserved,
+                        ver_state,
+                        &provenance,
+                        self.session_fair_play_clean,
+                    ),
+                    provenance: provenance.clone(),
                 };
                 let _ = insert_journal_event_tx(&tx, &j_ev)?;
                 match stat.event_kind {
@@ -628,6 +643,14 @@ impl MemoryArenaEvaluatorState {
                         "{{\"plane\":\"A\",\"frame_seq\":{},\"achievement\":\"{}\"}}",
                         sequence_number, ach_id
                     ),
+                    trust_classification: derive_trust_classification(
+                        EventKind::UnlockRequest,
+                        EvidenceClass::RuntimeObserved,
+                        ver_state,
+                        &provenance,
+                        self.session_fair_play_clean,
+                    ),
+                    provenance: provenance.clone(),
                 };
                 let _ = insert_journal_event_tx(&tx, &j_ev)?;
                 let _ = record_trophy_unlock_tx(

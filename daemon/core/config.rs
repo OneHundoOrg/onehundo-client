@@ -187,6 +187,10 @@ pub struct DaemonConfig {
     /// so a pack's watch paths never reach the real user's saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_home_override: Option<PathBuf>,
+    /// Extra trusted pack-publisher keyring (`trusted-keys.schema.json`), added to the bundled
+    /// keyring. Defaults to `<config_dir>/trusted-keys.json` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_keys_path: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -215,6 +219,7 @@ impl Default for DaemonConfig {
             account_username: None,
             tracking_paused: false,
             watch_home_override: None,
+            trusted_keys_path: None,
         }
     }
 }

@@ -7,6 +7,7 @@ use crate::core::process_monitor::{
     match_running_processes, scan_running_processes, DetectedProcessMatch, ProcessInfo,
 };
 use crate::core::session::{SessionInfo, SessionManager};
+use crate::core::trust::SourceKind;
 use crate::core::types::{
     now_rfc3339, FairPlayViolation, IngestionPlane, LifecycleSignal, ProgressionMode, TrustTier,
     VerificationState,
@@ -18,13 +19,13 @@ use crate::diagnostics::{
 };
 use crate::evaluation::memory_arena::{FrameStepOutcome, MemoryArenaEvaluatorState};
 use crate::evaluation::semantic_events::{
-    evaluate_and_commit_plane_b, SemanticCommitOutcome, SemanticEventPayload,
+    evaluate_and_commit_plane_b, PlaneBCommitContext, SemanticCommitOutcome, SemanticEventPayload,
 };
 use crate::ipc::retroarch::RetroArchClient;
 use crate::ipc::shm_arena::ShmRingStats;
 use crate::observation::external_importers::watcher::{DirectoryWatcherState, WatchPollSummary};
 use crate::observation::external_importers::{
-    import_observation_path_with_options, import_observation_records, list_observation_history,
+    import_observation_path_with_options, import_observation_records_with_source, list_observation_history,
     parse_observation_json_str, ImportOptions, ObservationImportSummary,
 };
 use crate::packs::matcher::{glob_matches, MatchQuery, PackMatchResult, PackRegistry};
@@ -101,7 +102,7 @@ impl DaemonEngine {
         let db_path = config.data_dir.join("onehundo_state.db");
         let conn = open_and_init_db(&db_path)?;
 
-        let mut packs = PackRegistry::new();
+        let mut packs = PackRegistry::for_config(&config.config_dir, config.trusted_keys_path.as_deref());
         for dir in &config.packs_dirs {
             if !dir.as_os_str().is_empty() {
                 let _ = packs.discover_in_dir(dir);
@@ -373,16 +374,17 @@ impl DaemonEngine {
         mode: ProgressionMode,
         trust: TrustTier,
     ) -> (SessionInfo, Option<PackMatchResult>) {
-        let (matched, game_title, edition_or_pack) = {
+        let (matched, game_title, edition_or_pack, pack_verification) = {
             let reg = self.packs.lock().unwrap();
             if let Some((pack, r)) = reg.match_pack(&query) {
                 (
                     Some(r),
                     Some(pack.manifest.title.clone()),
                     Some(format_edition_or_pack(pack)),
+                    Some(pack.verification.status),
                 )
             } else {
-                (None, None, None)
+                (None, None, None, None)
             }
         };
         let pack_id = matched.as_ref().map(|m| m.pack_id.clone());
@@ -391,15 +393,25 @@ impl DaemonEngine {
             .map(|m| m.canonical_game_id.clone())
             .unwrap_or(canonical_game_id);
 
-        let info = self.sessions.lock().unwrap().start_session(
-            session_id,
-            producer_id,
-            resolved_game_id.clone(),
-            pack_id.clone(),
-            plane,
-            mode,
-            trust,
-        );
+        let info = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let started = sessions.start_session(
+                session_id,
+                producer_id,
+                resolved_game_id.clone(),
+                pack_id.clone(),
+                plane,
+                mode,
+                trust,
+            );
+            match sessions.get_mut(&started.session_id) {
+                Some(s) => {
+                    s.set_pack_verification(pack_verification);
+                    s.clone()
+                }
+                None => started,
+            }
+        };
 
         if plane == IngestionPlane::MemoryArena {
             let mut evals = self.plane_a_evaluators.lock().unwrap();
@@ -474,7 +486,7 @@ impl DaemonEngine {
         let sid = session_id_override.unwrap_or(&ev.session_id);
         let fallback_mode = self.current_progression_mode();
 
-        let (pack_id, mode, trust) = {
+        let (pack_id, mode, trust, fair_play_clean) = {
             let mut sessions = self.sessions.lock().unwrap();
             if let Some(s) = sessions.get_mut(sid) {
                 s.last_sequence_number = s.last_sequence_number.max(ev.sequence_number as u64);
@@ -489,7 +501,7 @@ impl DaemonEngine {
                     .and_then(TrustTier::from_str_strict)
                     .unwrap_or(s.active_trust_tier);
                 let eff_trust = req_trust.min(s.active_trust_tier);
-                (s.matched_pack_id.clone(), mode, eff_trust)
+                (s.matched_pack_id.clone(), mode, eff_trust, s.is_fair_play_clean())
             } else {
                 let mode = ev
                     .progression_mode
@@ -501,7 +513,8 @@ impl DaemonEngine {
                     .as_deref()
                     .and_then(TrustTier::from_str_strict)
                     .unwrap_or(TrustTier::Local);
-                (None, mode, trust)
+                // No session means no fair-play tracking: never TRUSTED.
+                (None, mode, trust, false)
             }
         };
 
@@ -528,8 +541,11 @@ impl DaemonEngine {
                 pack_clone.as_ref(),
                 ev,
                 &occurred_at,
-                mode,
-                trust,
+                PlaneBCommitContext {
+                    mode,
+                    trust,
+                    session_fair_play_clean: fair_play_clean,
+                },
                 raw_payload,
             )?
         };
@@ -622,7 +638,7 @@ impl DaemonEngine {
             }
         }
 
-        let (producer_id, canonical_game_id, pack_id, mode, trust) = {
+        let (producer_id, canonical_game_id, pack_id, mode, trust, fair_play_clean) = {
             let sessions = self.sessions.lock().unwrap();
             let s = sessions
                 .get(session_id)
@@ -633,6 +649,7 @@ impl DaemonEngine {
                 s.matched_pack_id.clone(),
                 s.progression_mode,
                 s.active_trust_tier,
+                s.is_fair_play_clean(),
             )
         };
 
@@ -656,6 +673,7 @@ impl DaemonEngine {
             let eval = evals
                 .entry(session_id.to_string())
                 .or_insert_with(|| MemoryArenaEvaluatorState::new(&canonical_game_id, session_id));
+            eval.session_fair_play_clean = fair_play_clean;
             let mut db = self.db.lock().unwrap();
             let out = eval.step_frame(
                 &mut db,
@@ -857,7 +875,8 @@ impl DaemonEngine {
             }
         }
         let mut db = self.db.lock().unwrap();
-        import_observation_records(&mut db, &records)
+        // Records handed to the daemon rather than read by it: MANUAL, always SELF_REPORTED.
+        import_observation_records_with_source(&mut db, &records, SourceKind::Manual)
     }
 
     pub fn import_plane_c_path(
@@ -1921,6 +1940,7 @@ impl DaemonEngine {
             rejected_events_count: stats.rejected_count,
             total_frame_gaps: stats.total_frame_gaps,
             observations_imported: stats.observation_count,
+            trusted_events_count: stats.trusted_count,
             last_receipt_status: stats.last_receipt_status,
             last_acceptance_status: stats.last_acceptance_status,
             sync,
