@@ -15,6 +15,16 @@ cargo test --offline
 bash scripts/package-linux.sh
 ```
 
+The AppImage needs the glibc it was built against, or newer, so release builds are made in a Debian 12 container (`package-linux.sh` refuses a binary that needs more than `MAX_GLIBC`, 2.39 by default; the container build needs 2.35):
+
+```bash
+podman run --rm --security-opt label=disable -v "$PWD":/src -w /src -v onehundo-cargo:/usr/local/cargo/registry \
+  -v onehundo-target:/target -e CARGO_TARGET_DIR=/target -e APPIMAGE_EXTRACT_AND_RUN=1 \
+  docker.io/library/rust:1.99-bookworm bash -c 'cargo fetch --locked && bash scripts/package-linux.sh'
+```
+
+To pin the AppImage tool and runtime as CI does (`.github/workflows/release.yml`), mount them and set `APPIMAGETOOL` and `APPIMAGE_RUNTIME_FILE`.
+
 The 28 shipped packs are in [`packs/`](packs/). Integration source and examples are in [`integrations/`](integrations/); the implementation and test map is in the workspace [`PLAN.md`](../PLAN.md).
 
 ## Rules

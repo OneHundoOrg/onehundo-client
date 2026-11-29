@@ -28,19 +28,26 @@ fi
 
 (
   cd "${ROOT}"
-  cargo build --release ${OFFLINE_FLAG} --bins
+  cargo build --release --locked ${OFFLINE_FLAG} --bin onehundo-desktop
 )
 
-BIN_DIR="${ROOT}/target/release"
+BIN_DIR="${CARGO_TARGET_DIR:-${ROOT}/target}/release"
 DESKTOP_BIN="${BIN_DIR}/onehundo-desktop"
-DAEMON_BIN="${BIN_DIR}/onehundod"
 
-for bin in "${DESKTOP_BIN}" "${DAEMON_BIN}"; do
-  if [[ ! -x "${bin}" ]]; then
-    echo "Error: missing compiled binary ${bin}" >&2
-    exit 1
-  fi
-done
+if [[ ! -x "${DESKTOP_BIN}" ]]; then
+  echo "Error: missing compiled binary ${DESKTOP_BIN}" >&2
+  exit 1
+fi
+
+# A binary needs the glibc it was linked against, or newer. Building on a current desktop would
+# leave out most players' systems, so refuse (the baseline is Debian 12's 2.36).
+MAX_GLIBC="${MAX_GLIBC:-2.39}"
+NEEDED_GLIBC="$(objdump -T "${DESKTOP_BIN}" | grep -v ' w ' | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)"
+if [[ "$(printf '%s\n%s\n' "${NEEDED_GLIBC}" "${MAX_GLIBC}" | sort -V | tail -n 1)" != "${MAX_GLIBC}" ]]; then
+  echo "Error: ${DESKTOP_BIN} needs glibc ${NEEDED_GLIBC}, newer than ${MAX_GLIBC}." >&2
+  echo "Build it in a container, e.g. rust:1.99-bookworm (see README.md), or set MAX_GLIBC." >&2
+  exit 1
+fi
 
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
@@ -53,11 +60,12 @@ mkdir -p \
   "${APPDIR}/usr/share/applications"
 
 cp "${DESKTOP_BIN}" "${APPDIR}/usr/bin/onehundo-desktop"
-cp "${DAEMON_BIN}" "${APPDIR}/usr/bin/onehundod"
-chmod 0755 "${APPDIR}/usr/bin/onehundo-desktop" "${APPDIR}/usr/bin/onehundod"
+# One binary under both names: onehundo-desktop runs the daemon when started as `onehundod`.
+ln -s onehundo-desktop "${APPDIR}/usr/bin/onehundod"
+chmod 0755 "${APPDIR}/usr/bin/onehundo-desktop"
 
 if command -v strip >/dev/null 2>&1; then
-  strip --strip-all "${APPDIR}/usr/bin/onehundo-desktop" "${APPDIR}/usr/bin/onehundod"
+  strip --strip-all "${APPDIR}/usr/bin/onehundo-desktop"
 fi
 
 if [[ -d "${ROOT}/packs" ]] && compgen -G "${ROOT}/packs/*.onehundo" >/dev/null; then
@@ -98,7 +106,13 @@ cat > "${APPDIR}/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
-APPDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# $APPIMAGE is ours only if the runtime set it together with this very $APPDIR. Run unpacked from
+# another AppImage's terminal it would name that app, and updates must never replace another app.
+if [[ "$(cd -P "${APPDIR:-/}" 2>/dev/null && pwd)" != "${HERE}" ]]; then
+  unset APPIMAGE
+fi
+APPDIR="${HERE}"
 export APPDIR
 export PATH="${APPDIR}/usr/bin:${PATH}"
 if [[ -z "${ONEHUNDO_PACKS_DIR:-}" && -d "${APPDIR}/usr/share/onehundo/packs" ]]; then
@@ -136,7 +150,8 @@ mkdir -p "${DIST_DIR}"
 rm -f "${APPIMAGE_PATH}" "${SHA_PATH}"
 
 echo "==> Packing ${APPIMAGE_PATH} with ${APPIMAGETOOL_BIN}"
-RUNTIME_ARGS=()
+# Larger blocks and the highest zstd level: slower to pack, the same speed to run.
+RUNTIME_ARGS=(--comp zstd --mksquashfs-opt -b --mksquashfs-opt 1M --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22)
 if [[ -n "${APPIMAGE_RUNTIME_FILE:-}" ]]; then
   RUNTIME_ARGS+=(--runtime-file "${APPIMAGE_RUNTIME_FILE}")
 fi

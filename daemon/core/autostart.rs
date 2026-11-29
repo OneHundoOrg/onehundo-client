@@ -22,19 +22,32 @@ pub fn default_autostart_file_path() -> PathBuf {
     PathBuf::from("/tmp/onehundo-autostart.desktop")
 }
 
-/// Resolves the stable launch executable: `$APPIMAGE` when running from an AppImage so autostart
+/// The AppImage file this process runs from, if any. `$APPIMAGE` alone is not enough: it is
+/// inherited by anything started from another AppImage (a terminal, an IDE), and would then name
+/// that app. It counts only when our own executable sits inside the `$APPDIR` that goes with it.
+pub fn running_appimage() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let appimage = env::var_os("APPIMAGE")?;
+    let appdir = env::var_os("APPDIR")?;
+    appimage_owning(&exe, Path::new(&appimage), Path::new(&appdir))
+}
+
+fn appimage_owning(exe: &Path, appimage: &Path, appdir: &Path) -> Option<PathBuf> {
+    if appimage.as_os_str().is_empty() || appdir.as_os_str().is_empty() {
+        return None;
+    }
+    let exe = fs::canonicalize(exe).ok()?;
+    let appdir = fs::canonicalize(appdir).ok()?;
+    let inside = appdir.parent().is_some() && exe.starts_with(&appdir);
+    (inside && appimage.is_file()).then(|| appimage.to_path_buf())
+}
+
+/// Resolves the stable launch executable: the AppImage file when running from one, so autostart
 /// does not reference a temporary `/tmp/.mount_*` path, otherwise `current_exe()`.
 pub fn preferred_launch_executable() -> PathBuf {
-    if let Ok(appimage) = env::var("APPIMAGE") {
-        let trimmed = appimage.trim();
-        if !trimmed.is_empty() {
-            let candidate = PathBuf::from(trimmed);
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-    }
-    env::current_exe().unwrap_or_else(|_| PathBuf::from("onehundo-desktop"))
+    running_appimage()
+        .or_else(|| env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("onehundo-desktop"))
 }
 
 pub fn is_autostart_enabled(path: &Path) -> bool {
@@ -118,6 +131,26 @@ pub fn set_autostart_enabled(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn appimage_counts_only_when_our_executable_is_inside_its_appdir() {
+        let dir = env::temp_dir().join(format!("onehundo-appimage-test-{}", std::process::id()));
+        let appdir = dir.join("mount");
+        fs::create_dir_all(appdir.join("usr/bin")).unwrap();
+        let exe = appdir.join("usr/bin/onehundo-desktop");
+        let outside = dir.join("onehundo-desktop");
+        let image = dir.join("Other.AppImage");
+        for f in [&exe, &outside, &image] {
+            fs::write(f, b"x").unwrap();
+        }
+        assert_eq!(appimage_owning(&exe, &image, &appdir), Some(image.clone()));
+        // Started from another AppImage's terminal: that app's $APPIMAGE is never ours.
+        assert_eq!(appimage_owning(&outside, &image, &appdir), None);
+        assert_eq!(appimage_owning(&exe, &image, Path::new("/")), None);
+        assert_eq!(appimage_owning(&exe, &image, Path::new("")), None);
+        assert_eq!(appimage_owning(&exe, &dir.join("gone"), &appdir), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn autostart_enable_disable_and_quoting() {

@@ -48,6 +48,7 @@ pub enum TrayVisualState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     OpenWindow,
+    OpenUpdates,
     TogglePause,
     ToggleLaunchAtLogin,
     Quit,
@@ -63,6 +64,8 @@ pub struct TrayModel {
     pub quit_requested: bool,
     pub active_game_label: Option<String>,
     pub active_tracking_detail: Option<String>,
+    /// Set only while an update needs the player: "Update to 0.1.4…" or "Restart to update…".
+    pub update_label: Option<String>,
 }
 
 impl TrayModel {
@@ -76,6 +79,7 @@ impl TrayModel {
             quit_requested: false,
             active_game_label: None,
             active_tracking_detail: None,
+            update_label: None,
         }
     }
 
@@ -228,7 +232,7 @@ mod linux_tray {
 
         fn send_and_wake(&self, cmd: TrayCommand) {
             let _ = self.tx.send(cmd);
-            if matches!(cmd, TrayCommand::OpenWindow) {
+            if matches!(cmd, TrayCommand::OpenWindow | TrayCommand::OpenUpdates) {
                 if let Some(ctx) = self.ctx_holder.lock().unwrap().as_ref() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -296,8 +300,20 @@ mod linux_tray {
                     );
                 }
             }
+            items.push(MenuItem::Separator);
+            if let Some(ref label) = self.model.update_label {
+                items.push(
+                    StandardItem {
+                        label: label.clone(),
+                        activate: Box::new(|this: &mut Self| {
+                            this.send_and_wake(TrayCommand::OpenUpdates);
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
             items.extend([
-                MenuItem::Separator,
                 StandardItem {
                     label: "Open OneHundo".to_string(),
                     activate: Box::new(|this: &mut Self| {
