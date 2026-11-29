@@ -101,11 +101,13 @@ fn build_synthetic_longshot_progress_sav(
 #[test]
 fn imports_protocol_observation_fixture_and_isolates_from_evaluators() {
     let dir = common::temp_test_dir("plane_c");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
     let fixture =
@@ -149,11 +151,13 @@ fn imports_protocol_observation_fixture_and_isolates_from_evaluators() {
 #[test]
 fn rejects_gameplay_evidence_classes_and_audits_all_observation_sources() {
     let dir = common::temp_test_dir("plane_c_guard");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
 
     // 1. DIRECT_INTEGRATION_EVENT and RUNTIME_OBSERVED must be rejected by Plane C
@@ -237,11 +241,13 @@ fn rejects_gameplay_evidence_classes_and_audits_all_observation_sources() {
 #[test]
 fn goldberg_rpcs3_shadps4_and_generic_save_importers_preserve_null_timestamps_and_deduplicate() {
     let dir = common::temp_test_dir("plane_c_importers");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
     let engine = DaemonEngine::initialize(cfg).expect("init");
 
     // A. Goldberg achievements.json (mixed missing timestamp = null, valid epoch, locked skipped)
@@ -433,15 +439,17 @@ fn directory_watcher_and_spectator_mode_isolation_and_game_health_http_ui() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/sony.bloodborne.bbport.onehundo");
     fs::copy(&bb_src, packs_dir.join("sony.bloodborne.bbport.onehundo")).unwrap();
 
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![packs_dir.clone()];
-    cfg.watched_observation_dirs = vec![WatchedObservationDir {
-        path: watch_dir.clone(),
-        canonical_game_id: Some("steam.watched.demo".into()),
-    }];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![packs_dir.clone()],
+        watched_observation_dirs: vec![WatchedObservationDir {
+            path: watch_dir.clone(),
+            canonical_game_id: Some("steam.watched.demo".into()),
+        }],
+        notifications_enabled: false,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
 
@@ -669,17 +677,19 @@ fn longshot_binary_save_watcher_and_spectator_non_mutation() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/nintendo.oot.longshot.pc.onehundo");
     fs::copy(&ls_src, packs_dir.join("nintendo.oot.longshot.pc.onehundo")).unwrap();
 
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![packs_dir];
-    cfg.watched_observation_dirs = vec![WatchedObservationDir {
-        path: dir.join("longshot_save"),
-        canonical_game_id: None,
-    }];
-    // The Longshot pack watches ~/.local/share/longshot: keep it off the real user's saves.
-    cfg.watch_home_override = Some(dir.join("home"));
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![packs_dir],
+        watched_observation_dirs: vec![WatchedObservationDir {
+            path: dir.join("longshot_save"),
+            canonical_game_id: None,
+        }],
+        // The Longshot pack watches ~/.local/share/longshot: keep it off the real user's saves.
+        watch_home_override: Some(dir.join("home")),
+        notifications_enabled: false,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init longshot engine");
 
@@ -806,15 +816,17 @@ fn bbport_trophies_jsonl_maps_psn_ids_deduplicates_earliest_and_preserves_null_t
     );
     fs::write(bb_user.join("trophies.jsonl"), jsonl).unwrap();
 
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![packs_dir];
-    cfg.watched_observation_dirs = vec![WatchedObservationDir {
-        path: bb_user.clone(),
-        canonical_game_id: None,
-    }];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![packs_dir],
+        watched_observation_dirs: vec![WatchedObservationDir {
+            path: bb_user.clone(),
+            canonical_game_id: None,
+        }],
+        notifications_enabled: false,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
     let poll1 = engine.poll_watched_observation_dirs();

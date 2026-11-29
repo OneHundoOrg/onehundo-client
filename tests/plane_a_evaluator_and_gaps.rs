@@ -110,11 +110,13 @@ fn plane_a_rules_save_rewind_trust_downgrade_and_frame_gaps() {
     let pack_path = dir.join("shared_emu.onehundo");
     fs::write(&pack_path, build_memory_test_pack_bytes()).unwrap();
 
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
     let engine = DaemonEngine::initialize(cfg).expect("init");
     engine.load_pack_path(&pack_path).expect("load memory pack");
 
@@ -259,12 +261,14 @@ fn live_c99_plane_a_emulator_harness_over_posix_shm_and_unix_socket() {
         String::from_utf8_lossy(&compile.stderr)
     );
 
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
-    cfg.shm_poll_interval_ms = 1;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        shm_poll_interval_ms: 1,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init daemon");
     engine.load_pack_path(&pack_path).expect("load pack");

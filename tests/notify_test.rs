@@ -21,11 +21,13 @@ fn notify_test_http_and_cli_are_non_destructive() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/nintendo.oot.longshot.pc.onehundo");
     fs::copy(&ls_src, packs_dir.join("nintendo.oot.longshot.pc.onehundo")).unwrap();
 
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![packs_dir];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![packs_dir],
+        notifications_enabled: false,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
     let shutdown = Arc::new(AtomicBool::new(false));
