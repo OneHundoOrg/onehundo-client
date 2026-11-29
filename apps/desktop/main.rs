@@ -14,6 +14,7 @@ use onehundo_client::packs::signature::{PackVerification, PackVerificationStatus
 use onehundo_client::storage::journal::open_and_init_db;
 use onehundo_client::sync::http::http_request;
 use onehundo_client::ui::desktop::launch_desktop_gui;
+use onehundo_client::ui::desktop::updater::Updater;
 use onehundo_client::ui::notifications::NotificationManager;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,7 @@ fn print_usage() {
          \tnotify-test [--game-id <id>] [--game <title>] [--title <title>] [--body <text>] [--url <url>] [--json]\n\
          \t                              Dispatch a non-destructive test desktop unlock toast\n\
          \tset-api-key <key>             Store platform API key securely (0600) in ~/.config/onehundo\n\
+         \tupdate [--check]              Install the latest OneHundo release over this AppImage (--check only looks)\n\
          \tsync-now [url]                Trigger immediate cloud sync flush via Game Health API\n\
          \t-V, --version                 Print version\n\
          \t-h, --help                    Print help",
@@ -918,8 +920,44 @@ fn run_launcher_status(args: &[String]) {
     }
 }
 
+fn run_update(args: &[String]) {
+    let check_only = match args.get(2).map(String::as_str) {
+        None => false,
+        Some("--check") => true,
+        Some(other) => {
+            eprintln!("Unknown option for update: {}", other);
+            std::process::exit(2);
+        }
+    };
+    let updater = Updater::for_this_app();
+    let result = updater.check().and_then(|found| match found {
+        None => Ok(format!("OneHundo {} is up to date.", updater.current_version())),
+        Some(release) if check_only => Ok(format!(
+            "OneHundo {} is available (installed: {}).",
+            release.version,
+            updater.current_version()
+        )),
+        Some(release) => updater
+            .install(&release)
+            .map(|()| format!("OneHundo {} installed. Restart OneHundo to use it.", release.version)),
+    });
+    match result {
+        Ok(line) => println!("{}", line),
+        Err(e) => {
+            eprintln!("{}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    // The AppImage ships one binary; its `onehundod` is a link to this one.
+    let name = args.first().and_then(|a| Path::new(a).file_name());
+    if name.is_some_and(|n| n == "onehundod") {
+        onehundo_client::daemon_main::run(&args);
+        return;
+    }
     if args.len() < 2 {
         if let Err(err) = launch_desktop_gui(false) {
             eprintln!("[onehundo] {}", err);
@@ -1089,6 +1127,7 @@ fn main() {
             }
         }
         "packs" => run_packs(&args),
+        "update" => run_update(&args),
         "mode" => run_mode(&args),
         "import-obs" => run_import_obs(&args),
         "watches" => run_watches(&args),

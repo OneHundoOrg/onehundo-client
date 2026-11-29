@@ -1,3 +1,5 @@
+pub mod daemon_main;
+
 #[path = "../daemon/core/mod.rs"]
 pub mod core;
 

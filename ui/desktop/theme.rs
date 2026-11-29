@@ -35,7 +35,7 @@ pub fn semibold_font(size: f32) -> FontId {
 }
 
 pub fn apply_grid_theme(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(
         "archivo_bold".into(),
         FontData::from_static(ARCHIVO_BOLD_TTF).into(),
@@ -49,15 +49,18 @@ pub fn apply_grid_theme(ctx: &egui::Context) {
         FontData::from_static(INTER_SEMIBOLD_TTF).into(),
     );
 
-    if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
-        prop.insert(0, "inter_regular".into());
+    // The bundled Grid fonts are the only fonts (egui's own are left out of the build), so every
+    // family is bound here; Inter backs Archivo for the glyphs Archivo lacks.
+    for (family, names) in [
+        (FontFamily::Proportional, vec!["inter_regular"]),
+        (FontFamily::Monospace, vec!["inter_regular"]),
+        (FontFamily::Name("display".into()), vec!["archivo_bold", "inter_regular"]),
+        (FontFamily::Name("semibold".into()), vec!["inter_semibold"]),
+    ] {
+        fonts
+            .families
+            .insert(family, names.into_iter().map(String::from).collect());
     }
-    fonts
-        .families
-        .insert(FontFamily::Name("display".into()), vec!["archivo_bold".into()]);
-    fonts
-        .families
-        .insert(FontFamily::Name("semibold".into()), vec!["inter_semibold".into()]);
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
 

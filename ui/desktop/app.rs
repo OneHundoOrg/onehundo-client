@@ -11,6 +11,7 @@ use crate::ui::desktop::theme::{
 use crate::ui::desktop::tray::{
     spawn_platform_tray, TrayCommand, TrayHandle, TrayModel,
 };
+use crate::ui::desktop::updater::{Activity, UpdateSettings, UpdateStatus, Updater, DOWNLOADS_URL};
 use eframe::egui::{self, Align, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,12 +53,20 @@ pub struct OneHundoApp {
     show_manual_key: bool,
     manual_api_key: String,
     launch_at_login: bool,
+
+    // In-app updates
+    updater: Updater,
+    update_thread: Option<JoinHandle<()>>,
+    restart: Arc<AtomicBool>,
+    dismissed_update: Option<String>,
 }
 
 impl OneHundoApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         backend: DesktopBackend,
+        updater: Updater,
+        restart: Arc<AtomicBool>,
         start_minimized: bool,
     ) -> Self {
         apply_grid_theme(&cc.egui_ctx);
@@ -90,6 +99,7 @@ impl OneHundoApp {
             let bg_handle = Arc::clone(handle);
             let bg_ctx = Arc::clone(&tray_ctx_holder);
             let mut tracked = tray_model.clone();
+            let bg_updater = updater.clone();
             std::thread::Builder::new()
                 .name("onehundo-tray-sync".to_string())
                 .spawn(move || {
@@ -103,7 +113,9 @@ impl OneHundoApp {
                         if let Ok(snap) = bg_backend.fetch_snapshot() {
                             let (label, detail) = Self::extract_active_tray_info(&snap);
                             let launch = bg_backend.is_launch_at_login();
-                            let changed = tracked.paused != snap.tracking_paused
+                            let update_label = Self::tray_update_label(&bg_updater);
+                            let changed = tracked.update_label != update_label
+                                || tracked.paused != snap.tracking_paused
                                 || tracked.signed_in != snap.account_signed_in
                                 || tracked.launch_at_login != launch
                                 || tracked.active_game_label != label
@@ -116,6 +128,7 @@ impl OneHundoApp {
                                     label,
                                     detail,
                                 );
+                                tracked.update_label = update_label;
                                 bg_handle.update(&tracked);
                                 if let Some(ctx) = bg_ctx.lock().unwrap().as_ref() {
                                     ctx.request_repaint();
@@ -126,6 +139,14 @@ impl OneHundoApp {
                 })
                 .ok()
         });
+
+        let update_thread = {
+            let (updater, stop, ctx) = (updater.clone(), Arc::clone(&tray_stop), cc.egui_ctx.clone());
+            std::thread::Builder::new()
+                .name("onehundo-updates".to_string())
+                .spawn(move || updater.run_automatic(&stop, || ctx.request_repaint()))
+                .ok()
+        };
 
         Self {
             backend: Some(backend),
@@ -147,7 +168,42 @@ impl OneHundoApp {
             show_manual_key: false,
             manual_api_key: String::new(),
             launch_at_login,
+            updater,
+            update_thread,
+            restart,
+            dismissed_update: None,
         }
+    }
+
+    /// The tray's update entry, shown only when the player has something to do.
+    fn tray_update_label(updater: &Updater) -> Option<String> {
+        let status = updater.status();
+        if status.activity == Activity::Installing {
+            return None;
+        }
+        match (status.available, status.installed) {
+            (Some(release), _) => Some(format!("Update to {}…", release.version)),
+            (None, Some(_)) => Some("Restart to update…".to_string()),
+            (None, None) => None,
+        }
+    }
+
+    fn start_install(&self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.updater.install_in_background(move || ctx.request_repaint());
+    }
+
+    fn save_update_settings(&mut self, settings: UpdateSettings) {
+        if let Err(e) = self.updater.set_settings(settings) {
+            self.set_banner(e, true);
+        }
+    }
+
+    /// Closes as Quit does; `launch_desktop_gui` starts the new version once this one is gone.
+    fn restart_to_update(&mut self, ctx: &egui::Context) {
+        self.restart.store(true, Ordering::SeqCst);
+        self.tray_model.handle_quit_requested();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn set_banner(&mut self, message: impl Into<String>, is_error: bool) {
@@ -183,6 +239,7 @@ impl OneHundoApp {
         match backend.fetch_snapshot() {
             Ok(snap) => {
                 let (active_label, active_detail) = Self::extract_active_tray_info(&snap);
+                self.tray_model.update_label = Self::tray_update_label(&self.updater);
                 self.tray_model.sync_state(
                     snap.tracking_paused,
                     snap.account_signed_in,
@@ -327,7 +384,10 @@ impl OneHundoApp {
 
         while let Ok(cmd) = self.tray_rx.try_recv() {
             match cmd {
-                TrayCommand::OpenWindow => {
+                TrayCommand::OpenWindow | TrayCommand::OpenUpdates => {
+                    if cmd == TrayCommand::OpenUpdates {
+                        self.tab = Tab::Account;
+                    }
                     self.tray_model.handle_open_requested();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -510,6 +570,165 @@ impl OneHundoApp {
                 });
             });
         ui.add_space(12.0);
+    }
+
+    /// One line above the tabs while an update waits for the player. The Account tab has the same
+    /// actions in its Updates card, so it shows no line.
+    fn render_update_notice(&mut self, ui: &mut egui::Ui) {
+        let status = self.updater.status();
+        let (text, version, restart) = match (&status.available, &status.installed) {
+            (Some(r), _) if status.activity != Activity::Installing => (
+                format!("OneHundo {} is available.", r.version),
+                r.version.clone(),
+                false,
+            ),
+            (None, Some(v)) => (
+                format!("OneHundo {} is installed and starts with the next launch.", v),
+                v.clone(),
+                true,
+            ),
+            _ => return,
+        };
+        let key = format!("{}:{}", version, restart);
+        if self.tab == Tab::Account || self.dismissed_update.as_ref() == Some(&key) {
+            return;
+        }
+        egui::Frame::new()
+            .fill(SURFACE_2)
+            .stroke(Stroke::new(1.0, LINE_STRONG))
+            .corner_radius(CornerRadius::ZERO)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text).size(13.0).color(INK));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if subtle_button(ui, "Later").clicked() {
+                            self.dismissed_update = Some(key);
+                        }
+                        if restart {
+                            if secondary_button(ui, "Restart now").clicked() {
+                                self.restart_to_update(ui.ctx());
+                            }
+                        } else if self.updater.can_install() {
+                            if secondary_button(ui, "Install update").clicked() {
+                                self.start_install(ui.ctx());
+                            }
+                        } else if secondary_button(ui, "Open Downloads").clicked() {
+                            let _ = open_in_browser(DOWNLOADS_URL);
+                        }
+                    });
+                });
+            });
+        ui.add_space(12.0);
+    }
+
+    fn render_updates_card(&mut self, ui: &mut egui::Ui) {
+        let status = self.updater.status();
+        grid_card(ui, None, |ui| {
+            ui.set_width(ui.available_width());
+            section_heading(ui, "Updates");
+            ui.add_space(12.0);
+
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!("OneHundo {}", self.updater.current_version()))
+                            .font(semibold_font(14.0))
+                            .color(INK),
+                    );
+                    muted_label(ui, &update_line(&status));
+                });
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let can_install = self.updater.can_install();
+                    if status.activity != Activity::Idle {
+                        // The line beside it says what is running.
+                    } else if status.available.is_some() && can_install {
+                        if primary_button(ui, "Install update").clicked() {
+                            self.start_install(ui.ctx());
+                        }
+                    } else if status.available.is_some() {
+                        if secondary_button(ui, "Open Downloads").clicked() {
+                            let _ = open_in_browser(DOWNLOADS_URL);
+                        }
+                    } else {
+                        if status.installed.is_some() && primary_button(ui, "Restart now").clicked() {
+                            self.restart_to_update(ui.ctx());
+                        }
+                        if secondary_button(ui, "Check for updates").clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.updater.check_in_background(move || ctx.request_repaint());
+                        }
+                    }
+                });
+            });
+            if let Some(ref err) = status.error {
+                ui.add_space(6.0);
+                ui.label(RichText::new(err).size(12.5).color(ERROR));
+            }
+            // An onehundod running on its own (a service) is not this AppImage's to replace.
+            let daemon = self.snapshot.as_ref().map(|s| s.daemon_version.clone());
+            let separate = self.backend.as_ref().is_some_and(|b| !b.is_embedded());
+            if let Some(daemon) = daemon.filter(|d| separate && d != self.updater.current_version()) {
+                ui.add_space(6.0);
+                muted_label(
+                    ui,
+                    &format!("onehundod {} runs separately and is not updated here.", daemon),
+                );
+            }
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(12.0);
+            let mut settings = status.settings;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Check for updates automatically")
+                            .font(semibold_font(14.0))
+                            .color(INK),
+                    );
+                    muted_label(ui, "Looks on onehundo.org at start and every six hours.");
+                });
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if toggle_switch(ui, &mut settings.auto_check).changed() {
+                        self.save_update_settings(settings);
+                    }
+                });
+            });
+            if !self.updater.can_install() {
+                return;
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(12.0);
+            ui.add_enabled_ui(settings.auto_check, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Install updates automatically")
+                                .font(semibold_font(14.0))
+                                .color(INK),
+                        );
+                        muted_label(
+                            ui,
+                            if settings.auto_check {
+                                "Installs in the background. Never restarts OneHundo by itself."
+                            } else {
+                                "Needs automatic checks."
+                            },
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if toggle_switch(ui, &mut settings.auto_install).changed() {
+                            self.save_update_settings(settings);
+                            if settings.auto_install && status.available.is_some() {
+                                self.start_install(ui.ctx());
+                            }
+                        }
+                    });
+                });
+            });
+        });
     }
 
     fn render_status_tab(&mut self, ui: &mut egui::Ui) {
@@ -1167,6 +1386,27 @@ impl OneHundoApp {
                 });
             });
         });
+
+        ui.add_space(14.0);
+        self.render_updates_card(ui);
+    }
+}
+
+/// The one line under the version in the Updates card.
+fn update_line(status: &UpdateStatus) -> String {
+    match (status.activity, &status.available, &status.installed) {
+        (Activity::Checking, _, _) => "Checking for updates…".to_string(),
+        (Activity::Installing, _, _) => "Downloading and installing…".to_string(),
+        (_, Some(r), _) => format!(
+            "{} is available · {}.{} MB",
+            r.version,
+            // Rounded down to one decimal, as on the Downloads page.
+            r.size_bytes / (1024 * 1024),
+            r.size_bytes * 10 / (1024 * 1024) % 10
+        ),
+        (_, None, Some(v)) => format!("{} is installed and starts with the next launch.", v),
+        (_, None, None) if status.checked => "Up to date.".to_string(),
+        (_, None, None) => "Not checked yet.".to_string(),
     }
 }
 
@@ -1241,6 +1481,7 @@ impl eframe::App for OneHundoApp {
             .show(ui, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     self.render_banner(ui);
+                    self.render_update_notice(ui);
                     if let Some(ref err) = self.snapshot_error {
                         egui::Frame::new()
                             .fill(SURFACE_2)
@@ -1266,6 +1507,8 @@ impl eframe::App for OneHundoApp {
         if let Some(t) = self.tray_thread.take() {
             let _ = t.join();
         }
+        // Not joined: a check or download in progress would hold up quitting for its whole timeout.
+        drop(self.update_thread.take());
         if let Some(backend) = self.backend.take() {
             backend.shutdown();
         }
