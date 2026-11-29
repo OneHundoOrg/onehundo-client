@@ -14,14 +14,16 @@ use std::path::Path;
 fn init_engine_with_repo_packs(prefix: &str) -> (std::path::PathBuf, std::sync::Arc<DaemonEngine>) {
     let dir = common::temp_test_dir(prefix);
     let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![packs_dir];
-    cfg.notifications_enabled = false;
-    // The repo packs carry real save watch paths (`~/.local/share/longshot/...`); resolve them
-    // against an empty temp home so the test never scans the real user's saves.
-    cfg.watch_home_override = Some(dir.join("home"));
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![packs_dir],
+        notifications_enabled: false,
+        // The repo packs carry real save watch paths (`~/.local/share/longshot/...`); resolve them
+        // against an empty temp home so the test never scans the real user's saves.
+        watch_home_override: Some(dir.join("home")),
+        ..Default::default()
+    };
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
     (dir, engine)
 }

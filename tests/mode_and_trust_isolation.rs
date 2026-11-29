@@ -12,11 +12,13 @@ use std::time::Duration;
 #[test]
 fn enforces_spectator_non_mutation_encore_preservation_and_trust_downgrade() {
     let dir = common::temp_test_dir("modes");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
     let pack_path = common::protocol_root().join("conformance/fixtures/packs/bbport_sample.onehundo");

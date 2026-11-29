@@ -104,11 +104,13 @@ int main(void) {{
     assert!(String::from_utf8_lossy(&quick_out.stdout).contains("quick_ok"));
 
     // 3. Boot daemon with bbport_sample.onehundo + IPC + Diagnostics UI HTTP server
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
     let bb_pack = proto_root.join("conformance/fixtures/packs/bbport_sample.onehundo");
@@ -177,11 +179,13 @@ int main(void) {{
 #[test]
 fn cloud_sync_openapi_contract_receipt_vs_acceptance_and_secret_redaction() {
     let dir = common::temp_test_dir("cloud_sync");
-    let mut cfg = DaemonConfig::default();
-    cfg.config_dir = dir.join("cfg");
-    cfg.data_dir = dir.join("data");
-    cfg.packs_dirs = vec![];
-    cfg.notifications_enabled = false;
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
     let engine = DaemonEngine::initialize(cfg).expect("init");
 
     // Seed 2 pending journal events (with None optional fields to verify null-free JSON!)
