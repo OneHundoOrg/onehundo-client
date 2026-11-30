@@ -4,8 +4,11 @@
 mod common;
 
 use common::temp_test_dir;
+use ed25519_dalek::{Signer, SigningKey};
 use onehundo_client::core::types::sha256_hex;
-use onehundo_client::ui::desktop::updater::{UpdateSettings, Updater};
+use onehundo_client::packs::signature::{TrustedKey, TrustedKeyring, PACK_SIGNATURE_DOMAIN};
+use onehundo_client::ui::desktop::release_signature::{release_message, RELEASE_FILENAME, RELEASE_SIGNATURE_DOMAIN};
+use onehundo_client::ui::desktop::updater::{Release, UpdateSettings, Updater};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -242,5 +245,140 @@ fn an_automatic_check_that_fails_says_nothing_and_a_build_from_source_installs_n
     updater.automatic_step().unwrap();
     assert!(!updater.can_install() && updater.status().available.is_some());
     assert_eq!(host.downloads(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+const RELEASE_KEY: &str = "test-release-key";
+
+fn release_keys(seed: u8) -> TrustedKeyring {
+    let mut keys = TrustedKeyring::empty();
+    keys.add(TrustedKey {
+        key_id: RELEASE_KEY.to_string(),
+        public_key: SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes(),
+        publisher: "Test releases".to_string(),
+    });
+    keys
+}
+
+fn unsigned(host: &Host, version: &str, image: &[u8]) -> Release {
+    Release {
+        version: version.to_string(),
+        url: format!("{}/new.AppImage", host.base),
+        size_bytes: image.len() as u64,
+        sha256: sha256_hex(image),
+        filename: RELEASE_FILENAME.to_string(),
+        key_id: None,
+        signature: None,
+    }
+}
+
+fn sign(release: &mut Release, seed: u8, message: &[u8]) {
+    let signature = SigningKey::from_bytes(&[seed; 32]).sign(message).to_bytes();
+    release.key_id = Some(RELEASE_KEY.to_string());
+    release.signature = Some(signature.iter().map(|b| format!("{b:02x}")).collect());
+}
+
+fn publish_release(host: &Host, r: &Release, image: &[u8]) {
+    host.put("/new.AppImage", image);
+    let feed = serde_json::json!({
+        "version": r.version, "filename": r.filename, "url": r.url, "size_bytes": r.size_bytes,
+        "sha256": r.sha256, "key_id": r.key_id, "signature": r.signature,
+    });
+    host.put("/latest.json", feed.to_string().as_bytes());
+}
+
+#[test]
+fn with_a_release_key_a_signed_release_installs() {
+    let dir = temp_test_dir("update_signed");
+    let host = Host::start();
+    let target = installed(&dir);
+    let image = fake_appimage(&dir, "new", "onehundo-desktop v0.2.0", 0);
+    let mut release = unsigned(&host, "0.2.0", &image);
+    let message = release_message(&release);
+    sign(&mut release, 21, &message);
+    publish_release(&host, &release, &image);
+
+    let updater = host.updater(&dir, Some(target.clone())).with_release_keys(release_keys(21));
+    let found = updater.check().unwrap().expect("offered");
+    updater.install(&found).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), image);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_a_release_key_anything_not_signed_by_it_is_refused_before_downloading() {
+    let dir = temp_test_dir("update_unsigned");
+    let image = fake_appimage(&dir, "new", "onehundo-desktop v0.2.0", 0);
+    type Change = fn(&mut Release);
+    let cases: [(&str, Change); 8] = [
+        ("no signature", |_| ()),
+        ("no key id", |r| {
+            let m = release_message(r);
+            sign(r, 21, &m);
+            r.key_id = None;
+        }),
+        ("unknown key id", |r| {
+            let m = release_message(r);
+            sign(r, 21, &m);
+            r.key_id = Some("onehundo-official-2026-12".to_string());
+        }),
+        ("another key under our id", |r| {
+            let m = release_message(r);
+            sign(r, 22, &m);
+        }),
+        ("a pack signature by the same key", |r| {
+            let body = release_message(r)[RELEASE_SIGNATURE_DOMAIN.len()..].to_vec();
+            sign(r, 21, &[PACK_SIGNATURE_DOMAIN, &body].concat());
+        }),
+        ("the signature of an older release", |r| {
+            let mut old = r.clone();
+            old.version = "0.1.5".to_string();
+            let m = release_message(&old);
+            sign(r, 21, &m);
+        }),
+        ("another file name", |r| {
+            r.filename = "OneHundo-aarch64.AppImage".to_string();
+            let m = release_message(r);
+            sign(r, 21, &m);
+        }),
+        ("unreadable signature", |r| {
+            let m = release_message(r);
+            sign(r, 21, &m);
+            r.signature = r.signature.take().map(|s| s.to_uppercase() + "0");
+        }),
+    ];
+    for (what, change) in cases {
+        let host = Host::start();
+        let target = installed(&dir);
+        let mut release = unsigned(&host, "0.2.0", &image);
+        change(&mut release);
+        publish_release(&host, &release, &image);
+        let updater = host.updater(&dir, Some(target.clone())).with_release_keys(release_keys(21));
+
+        assert!(updater.check().unwrap_err().contains("refused"), "{what}");
+        assert!(updater.status().available.is_none(), "{what}: never offered");
+        assert!(updater.install(&release).is_err(), "{what}: not even when handed over");
+        updater.set_settings(UpdateSettings { auto_check: true, auto_install: true }).unwrap();
+        assert!(updater.automatic_step().is_err(), "{what}");
+        assert_eq!(host.downloads(), 0, "{what}");
+        assert_eq!(fs::read(&target).unwrap(), OLD, "{what}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unsigned_release_that_would_not_be_offered_is_no_error_and_no_key_means_as_before() {
+    let dir = temp_test_dir("update_unsigned_old");
+    let host = Host::start();
+    let current = unsigned(&host, "0.1.9", b"x");
+    publish_release(&host, &current, b"x");
+    let signed_only = host.updater(&dir, None).with_release_keys(release_keys(21));
+    assert!(signed_only.check().unwrap().is_none(), "up to date, as for 0.1.5 reading an unsigned 0.1.4 feed");
+
+    let newer = unsigned(&host, "0.2.0", b"x");
+    publish_release(&host, &newer, b"x");
+    assert!(signed_only.check().is_err());
+    let keyless = host.updater(&dir, None).with_release_keys(TrustedKeyring::empty());
+    assert!(keyless.check().unwrap().is_some());
     let _ = fs::remove_dir_all(&dir);
 }

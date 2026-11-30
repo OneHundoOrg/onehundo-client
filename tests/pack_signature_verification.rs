@@ -323,7 +323,7 @@ fn registry_reads_keyring_from_config_dir_and_reports_bad_keyring() {
     fs::write(config_dir.join("trusted-keys.json"), serde_json::to_vec(&keyring).unwrap()).unwrap();
 
     let mut reg = PackRegistry::for_config(&config_dir, None);
-    assert_eq!(reg.keyring().len(), 1);
+    assert_eq!(reg.keyring().len(), 2, "the config key overlays the bundled official key");
     assert_eq!(reg.discover_in_dir(&packs_dir), 1);
     assert!(reg.load_errors().is_empty(), "{:?}", reg.load_errors());
     let summaries = reg.summaries();
@@ -374,4 +374,19 @@ fn protocol_signed_fixtures_match_expected_outcomes() {
             assert_eq!(pack.verification.status.as_str(), want[field].as_str().unwrap(), "{} {}", name, field);
         }
     }
+}
+
+#[test]
+fn the_official_key_id_means_nothing_without_the_official_key() {
+    let rules = save_rules(true);
+    let posing = sign_manifest(base_manifest(), &rules, &OTHER_SEED, "onehundo-official-2026-12");
+    let pack = load_pack_from_zip_bytes(&zip_pack(&posing, &rules), "x.onehundo").unwrap();
+    assert_eq!(pack.verification.status, PackVerificationStatus::VerifiedUnknownKey);
+
+    // The official public key pasted over a signature made with another key doesn't verify at all.
+    let mut pasted = posing;
+    pasted["signature"]["signer_public_key"] =
+        json!("288fd3d65ddc9b330039bd6cfe4df34f06aa742896f328a4b19d072738410e2a");
+    let pack = load_pack_from_zip_bytes(&zip_pack(&pasted, &rules), "x.onehundo").unwrap();
+    assert_eq!(pack.verification.status, PackVerificationStatus::InvalidSignature);
 }

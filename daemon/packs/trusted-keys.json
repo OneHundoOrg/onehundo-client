@@ -1,4 +1,11 @@
 {
   "keyring_version": "0.1.0",
-  "keys": []
+  "keys": [
+    {
+      "key_id": "onehundo-official-2026-12",
+      "public_key": "288fd3d65ddc9b330039bd6cfe4df34f06aa742896f328a4b19d072738410e2a",
+      "publisher": "OneHundo",
+      "note": "Official pack publisher key (ADR-004). Active, not before 2026-11-30T00:00:00Z. Packs only: never signs app releases. SHA-256 fingerprint 3c072274734a29a43fae04b09ef32bee1d40b85c64ff73cd65789f6161142cff."
+    }
+  ]
 }

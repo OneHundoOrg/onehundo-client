@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 pub const PACK_SIGNATURE_DOMAIN: &[u8] = b"onehundo:pack:v1\0";
 /// File name of a user keyring in the config directory.
 pub const TRUSTED_KEYS_FILE: &str = "trusted-keys.json";
-/// Keyring compiled into the daemon. Empty until an official OneHundo publisher key exists.
+/// Keyring compiled into the daemon: the official OneHundo pack publisher key (protocol ADR-004).
 const BUNDLED_TRUSTED_KEYS: &str = include_str!("trusted-keys.json");
 const MAX_KEYRING_KEYS: usize = 256;
 
@@ -262,7 +262,7 @@ fn is_valid_key_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
-fn decode_lower_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
+pub(crate) fn decode_lower_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let b = s.as_bytes();
     if b.len() != N * 2 {
         return None;
@@ -578,7 +578,14 @@ mod tests {
 
     #[test]
     fn keyring_rejects_malformed_entries_and_bundled_parses() {
-        let _ = TrustedKeyring::bundled();
+        let bundled = TrustedKeyring::bundled();
+        let [official] = bundled.keys() else { panic!("one official key") };
+        assert_eq!(official.key_id, "onehundo-official-2026-12");
+        assert_eq!(
+            official.public_key,
+            decode_lower_hex::<32>("288fd3d65ddc9b330039bd6cfe4df34f06aa742896f328a4b19d072738410e2a").unwrap()
+        );
+        assert!(!VerifyingKey::from_bytes(&official.public_key).unwrap().is_weak());
         for bad in [
             r#"{"keyring_version":"9","keys":[]}"#,
             r#"{"keyring_version":"0.1.0","keys":[{"key_id":"k","public_key":"zz","publisher":"p"}]}"#,

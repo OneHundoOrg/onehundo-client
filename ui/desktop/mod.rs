@@ -1,6 +1,7 @@
 pub mod app;
 pub mod auth;
 pub mod backend;
+pub mod release_signature;
 pub mod theme;
 pub mod tray;
 pub mod updater;

@@ -5,11 +5,14 @@
 //!
 //! What an update is trusted on: the release feed's address is fixed in the app and HTTPS only, and
 //! the file must match the feed's size and SHA-256, be an AppImage, be newer than this version, and
-//! report that version when run. There is no release signature: no official release key exists yet.
+//! report that version when run. With a release key in the bundled keyring the release must also be
+//! signed by it (`release_signature.rs`); the keyring is empty until that key is minted.
 
 use crate::core::autostart::running_appimage;
 use crate::core::config::{default_config_dir, write_secret_file};
 use crate::core::types::sha256_hex;
+use crate::packs::signature::TrustedKeyring;
+use crate::ui::desktop::release_signature::{bundled_release_keys, verify_release};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
@@ -73,6 +76,13 @@ pub struct Release {
     pub url: String,
     pub size_bytes: u64,
     pub sha256: String,
+    #[serde(default)]
+    pub filename: String,
+    /// The release key and its signature (`release_signature.rs`), when the release is signed.
+    #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +112,7 @@ pub struct Updater {
     current: String,
     /// The AppImage to replace; `None` when not running from one (built from source).
     target: Option<PathBuf>,
+    release_keys: TrustedKeyring,
     status: Arc<Mutex<UpdateStatus>>,
 }
 
@@ -134,8 +145,15 @@ impl Updater {
             feed_url,
             current: current.to_string(),
             target,
+            release_keys: bundled_release_keys(),
             status: Arc::new(Mutex::new(status)),
         }
+    }
+
+    /// Other release keys than the bundled ones, for tests.
+    pub fn with_release_keys(mut self, keys: TrustedKeyring) -> Self {
+        self.release_keys = keys;
+        self
     }
 
     pub fn current_version(&self) -> &str {
@@ -185,7 +203,11 @@ impl Updater {
         let result = fetch_latest(&self.feed_url).and_then(|release| {
             let have = self.lock().installed.clone().unwrap_or_else(|| self.current.clone());
             match (parse_version(&release.version), parse_version(&have)) {
-                (Some(new), Some(old)) => Ok((new > old).then_some(release)),
+                // Only a release that would be offered has to be signed.
+                (Some(new), Some(old)) if new > old => {
+                    verify_release(&release, &self.release_keys).map(|()| Some(release))
+                }
+                (Some(_), Some(_)) => Ok(None),
                 _ => Err("The update information could not be read.".to_string()),
             }
         });
@@ -204,7 +226,9 @@ impl Updater {
             return Err("OneHundo is already checking for or installing an update.".to_string());
         }
         let result = match &self.target {
-            Some(target) => install_over(target, release, &self.feed_url),
+            // Checked again at the point of use: an install never trusts a Release it was handed.
+            Some(target) => verify_release(release, &self.release_keys)
+                .and_then(|()| install_over(target, release, &self.feed_url)),
             None => Err(format!(
                 "This copy of OneHundo is not an AppImage. Get the new version at {}.",
                 DOWNLOADS_URL

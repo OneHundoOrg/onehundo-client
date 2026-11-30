@@ -147,7 +147,8 @@ resolve_appimagetool() {
 
 APPIMAGETOOL_BIN="$(resolve_appimagetool)"
 mkdir -p "${DIST_DIR}"
-rm -f "${APPIMAGE_PATH}" "${SHA_PATH}"
+# A signature belongs to one exact file: a new build needs a new one.
+rm -f "${APPIMAGE_PATH}" "${SHA_PATH}" "${APPIMAGE_PATH}.sig.json"
 
 echo "==> Packing ${APPIMAGE_PATH} with ${APPIMAGETOOL_BIN}"
 # Larger blocks and the highest zstd level: slower to pack, the same speed to run.
