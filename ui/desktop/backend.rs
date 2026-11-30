@@ -3,7 +3,7 @@ use crate::core::autostart::{
     set_autostart_enabled,
 };
 use crate::core::config::{
-    desktop_default_config, load_or_init_config, save_config, save_credentials, Credentials,
+    bundled_packs_dirs, desktop_default_config, load_or_init_config, save_config, save_credentials, Credentials,
     NotificationSettings,
 };
 use crate::core::engine::DaemonEngine;
@@ -11,6 +11,7 @@ use crate::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
 use crate::core::runner::{start_daemon_runtime, DaemonRuntimeHandles};
 use crate::core::types::ProgressionMode;
 use crate::diagnostics::GameHealthSnapshot;
+use crate::packs::bundled::refresh_data_packs;
 use crate::sync::http::http_request;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -48,6 +49,7 @@ impl DesktopBackend {
 
         match InstanceLock::acquire(&lock_path) {
             Ok(lock) => {
+                refresh_data_packs(&bundled_packs_dirs(), &cfg.data_dir.join("packs"));
                 let engine = DaemonEngine::initialize(cfg)?;
                 let shutdown = Arc::new(AtomicBool::new(false));
                 let runtime = start_daemon_runtime(Arc::clone(&engine), true, shutdown, None)?;
@@ -61,6 +63,8 @@ impl DesktopBackend {
                 })
             }
             Err(LockAcquireError::AlreadyRunning { .. }) => {
+                // The daemon that is running reads them when it next starts.
+                refresh_data_packs(&bundled_packs_dirs(), &cfg.data_dir.join("packs"));
                 let base_url = format!("http://{}", cfg.health_bind_addr);
                 Ok(Self {
                     kind: BackendKind::Attached {

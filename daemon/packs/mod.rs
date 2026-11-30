@@ -1,3 +1,4 @@
+pub mod bundled;
 pub mod deflate;
 pub mod manifest;
 pub mod matcher;

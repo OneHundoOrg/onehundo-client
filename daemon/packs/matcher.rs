@@ -1,5 +1,5 @@
 use super::manifest::{load_pack_from_zip_bytes_with_keyring, LoadedPack, MatcherType, PackSummary};
-use super::signature::TrustedKeyring;
+use super::signature::{PackVerificationStatus, TrustedKeyring};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -97,6 +97,28 @@ fn executable_matches(matcher_val: &str, query_val: &str) -> bool {
     q_base.eq_ignore_ascii_case(m_base)
 }
 
+fn is_trusted(pack: &LoadedPack) -> bool {
+    pack.verification.status == PackVerificationStatus::VerifiedTrustedKey
+}
+
+/// `X.Y.Z` as numbers; a pre-release or build suffix is ignored, anything else counts as oldest.
+fn pack_version(pack: &LoadedPack) -> Option<[u64; 3]> {
+    let core = pack.manifest.pack_version.as_deref()?.split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    let version = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(version)
+}
+
+/// Whether a discovered pack replaces the one already held under its ID. As soon as either is
+/// `VERIFIED_TRUSTED_KEY` the newer version wins and trust breaks a tie, in whatever order they are
+/// read; otherwise the last one read wins.
+pub(super) fn supersedes(new: &LoadedPack, held: &LoadedPack) -> bool {
+    if !is_trusted(new) && !is_trusted(held) {
+        return true;
+    }
+    (pack_version(new), is_trusted(new)) >= (pack_version(held), is_trusted(held))
+}
+
 impl PackRegistry {
     /// Registry that classifies pack signatures against the bundled keyring.
     pub fn new() -> Self {
@@ -140,10 +162,15 @@ impl PackRegistry {
             if path.is_file() {
                 if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                     if ext == "onehundo" {
-                        if let Err(e) = self.load_pack_file(&path) {
-                            self.load_errors.push((path.display().to_string(), e));
-                        } else {
-                            count += 1;
+                        match self.read_pack_file(&path) {
+                            Ok(pack) => {
+                                count += 1;
+                                let held = self.packs_by_id.get(&pack.manifest.pack_id);
+                                if held.is_none_or(|held| supersedes(&pack, held)) {
+                                    self.insert_pack(pack);
+                                }
+                            }
+                            Err(e) => self.load_errors.push((path.display().to_string(), e)),
                         }
                     }
                 }
@@ -152,10 +179,15 @@ impl PackRegistry {
         count
     }
 
-    pub fn load_pack_file(&mut self, path: &Path) -> Result<String, String> {
+    fn read_pack_file(&self, path: &Path) -> Result<LoadedPack, String> {
         let bytes = fs::read(path)
             .map_err(|e| format!("failed to read '{}': {}", path.display(), e))?;
-        let pack = load_pack_from_zip_bytes_with_keyring(&bytes, &path.display().to_string(), &self.keyring)?;
+        load_pack_from_zip_bytes_with_keyring(&bytes, &path.display().to_string(), &self.keyring)
+    }
+
+    /// Loads a pack named explicitly: it always replaces the one held under its ID.
+    pub fn load_pack_file(&mut self, path: &Path) -> Result<String, String> {
+        let pack = self.read_pack_file(path)?;
         let id = pack.manifest.pack_id.clone();
         self.packs_by_id.insert(id.clone(), pack);
         Ok(id)

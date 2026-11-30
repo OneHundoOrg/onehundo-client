@@ -1,8 +1,9 @@
-use crate::core::config::{replace_api_key, DaemonConfig, WatchedObservationDir};
+use crate::core::config::{bundled_packs_dirs, default_data_dir, replace_api_key, DaemonConfig, WatchedObservationDir};
 use crate::core::engine::DaemonEngine;
 use crate::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
 use crate::core::runner::start_daemon_runtime;
 use crate::core::types::ProgressionMode;
+use crate::packs::bundled::refresh_data_packs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -212,6 +213,11 @@ pub fn run(args: &[String]) {
             crate::log_line!("[onehundod] Failed saving credentials: {}", e);
             std::process::exit(1);
         }
+    }
+
+    // Another data dir is left as it is found.
+    if cfg.data_dir == default_data_dir() {
+        refresh_data_packs(&bundled_packs_dirs(), &cfg.data_dir.join("packs"));
     }
 
     let engine = match DaemonEngine::initialize(cfg) {
