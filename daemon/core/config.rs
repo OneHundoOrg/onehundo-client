@@ -127,15 +127,13 @@ pub fn default_data_dir() -> PathBuf {
     PathBuf::from("/tmp/onehundo-data")
 }
 
-/// Pack directories that belong to this installation: the AppImage's, or the executable's own.
+/// The packs shipped with this executable (in the AppImage too). `$APPDIR` is not asked: another
+/// AppImage may have left it behind, and what is found here is copied to the player's data directory.
 pub fn bundled_packs_dirs() -> Vec<PathBuf> {
-    let appdir = env::var_os("APPDIR")
-        .filter(|d| !d.is_empty())
-        .map(|d| PathBuf::from(d).join("usr/share/onehundo/packs"));
     let beside_exe = env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("../share/onehundo/packs")));
-    appdir.into_iter().chain(beside_exe).filter(|d| d.is_dir()).collect()
+    beside_exe.into_iter().filter(|d| d.is_dir()).collect()
 }
 
 /// Discovers user packs directory alongside bundled AppImage / executable-relative pack directories.

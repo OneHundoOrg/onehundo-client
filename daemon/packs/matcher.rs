@@ -102,18 +102,18 @@ fn is_trusted(pack: &LoadedPack) -> bool {
 }
 
 /// `X.Y.Z` as numbers; a pre-release or build suffix is ignored, anything else counts as oldest.
-fn pack_version(pack: &LoadedPack) -> Option<[u64; 3]> {
+pub(super) fn pack_version(pack: &LoadedPack) -> Option<[u64; 3]> {
     let core = pack.manifest.pack_version.as_deref()?.split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     let version = [parts.next()??, parts.next()??, parts.next()??];
     parts.next().is_none().then_some(version)
 }
 
-/// Whether a discovered pack replaces the one already held under its ID. As soon as either is
-/// `VERIFIED_TRUSTED_KEY` the newer version wins and trust breaks a tie, in whatever order they are
-/// read; otherwise the last one read wins.
+/// Whether a discovered pack replaces the one already held under its ID: the newer version wins and
+/// `VERIFIED_TRUSTED_KEY` breaks a tie, in whatever order they are read. Between two packs without
+/// that status, the last one read wins when they are as new or a version can't be read.
 pub(super) fn supersedes(new: &LoadedPack, held: &LoadedPack) -> bool {
-    if !is_trusted(new) && !is_trusted(held) {
+    if !is_trusted(new) && !is_trusted(held) && (pack_version(new).is_none() || pack_version(held).is_none()) {
         return true;
     }
     (pack_version(new), is_trusted(new)) >= (pack_version(held), is_trusted(held))

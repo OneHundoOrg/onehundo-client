@@ -1,15 +1,17 @@
-//! Keeps the signed packs this build ships up to date in the data directory, which is the only place
+//! Keeps the packs this build ships up to date in the data directory, which is the only place
 //! a standalone `onehundod` reads packs from.
 
 use super::manifest::load_pack_from_zip_bytes;
-use super::matcher::{supersedes, PackRegistry};
+use super::matcher::{pack_version, supersedes, PackRegistry};
 use super::signature::PackVerificationStatus;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Copies each bundled `VERIFIED_TRUSTED_KEY` pack (bundled keyring only) to `data_packs` unless a
-/// pack with its ID there is newer, or as new and trusted. A replaced file stays beside it as `.bak`.
+/// pack with its ID there is newer, or as new and trusted. A bundled `UNSIGNED` pack only replaces an
+/// `UNSIGNED` one of an older version: nothing vouches for it, so it is never added and never takes
+/// the place of a signed pack. A replaced file stays beside it as `.bak`.
 /// Failures are logged, never fatal.
 pub fn refresh_data_packs(bundled_dirs: &[PathBuf], data_packs: &Path) {
     for dir in bundled_dirs {
@@ -27,17 +29,23 @@ fn refresh_one(source: &Path, data_packs: &Path) -> Result<(), String> {
     let err = |e: std::io::Error| e.to_string();
     let bytes = fs::read(source).map_err(err)?;
     let pack = load_pack_from_zip_bytes(&bytes, &source.display().to_string())?;
-    if pack.verification.status != PackVerificationStatus::VerifiedTrustedKey {
-        return Ok(());
-    }
     let mut installed = PackRegistry::new();
     installed.discover_in_dir(data_packs);
-    if let Some(held) = installed.get(&pack.manifest.pack_id) {
-        let same = held.verification.status == pack.verification.status
-            && held.manifest.pack_version == pack.manifest.pack_version;
-        if same || !supersedes(&pack, held) {
-            return Ok(());
-        }
+    let held = installed.get(&pack.manifest.pack_id);
+    let wanted = match pack.verification.status {
+        PackVerificationStatus::VerifiedTrustedKey => held.is_none_or(|held| {
+            let same = held.verification.status == pack.verification.status
+                && held.manifest.pack_version == pack.manifest.pack_version;
+            !same && supersedes(&pack, held)
+        }),
+        PackVerificationStatus::Unsigned => held.is_some_and(|held| {
+            held.verification.status == PackVerificationStatus::Unsigned
+                && pack_version(held).is_some_and(|old| pack_version(&pack) > Some(old))
+        }),
+        _ => false,
+    };
+    if !wanted {
+        return Ok(());
     }
     let target = data_packs.join(source.file_name().ok_or("no file name")?);
     if let Ok(old) = fs::read(&target) {
@@ -117,13 +125,16 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("packs").join(FILE)
     }
 
-    /// The shipped pack's manifest, unsigned and with another version, as a stored ZIP of its own.
     fn unsigned(version: &str) -> Vec<u8> {
-        let shipped = load_pack_from_zip_bytes(&fs::read(shipped()).unwrap(), FILE).unwrap();
-        let manifest = serde_json::json!({
+        unsigned_as(&shipped(), Some(version))
+    }
+
+    /// A shipped pack's ID and title, unsigned and with another version, as a stored ZIP of its own.
+    fn unsigned_as(shipped: &Path, version: Option<&str>) -> Vec<u8> {
+        let shipped = load_pack_from_zip_bytes(&fs::read(shipped).unwrap(), FILE).unwrap();
+        let mut manifest = serde_json::json!({
             "manifest_version": "0.1.0",
-            "pack_id": ID,
-            "pack_version": version,
+            "pack_id": shipped.manifest.pack_id,
             "canonical_game_id": shipped.manifest.canonical_game_id,
             "title": shipped.manifest.title,
             "matchers": [{"matcher_type": "executable", "value": "bbport", "os": "linux"}],
@@ -132,9 +143,11 @@ mod tests {
                 "canonical_achievement_id": "a01", "title": "A", "description": "A.", "points": 10,
                 "supported_modes": ["STANDARD"], "minimum_trust_tier": "LOCAL"
             }]
-        })
-        .to_string()
-        .into_bytes();
+        });
+        if let Some(version) = version {
+            manifest["pack_version"] = version.into();
+        }
+        let manifest = manifest.to_string().into_bytes();
         let (name, crc) = (b"manifest.json", crate::packs::deflate::crc32(&manifest));
         let size = (manifest.len() as u32).to_le_bytes();
         // Shared by the local and the central header: version, flags, method, time, date, CRC, sizes, names.
@@ -202,6 +215,92 @@ mod tests {
         fs::copy(&other, dirs.data().join(FILE)).unwrap();
         dirs.refresh();
         assert_eq!(dirs.data_bytes(), fs::read(other).unwrap());
+    }
+
+    /// `dirs` with the shipped unsigned OpenGOAL packs bundled as well; their file names.
+    const JAKS: [&str; 3] = ["opengoal.jak1.onehundo", "opengoal.jak2.onehundo", "opengoal.jak3.onehundo"];
+
+    fn dirs_with_jaks() -> Dirs {
+        let dirs = Dirs::new();
+        for file in JAKS {
+            fs::copy(shipped().with_file_name(file), dirs.bundled().join(file)).unwrap();
+        }
+        dirs
+    }
+
+    #[test]
+    fn newer_bundled_unsigned_packs_beat_and_replace_older_unsigned_copies() {
+        let dirs = dirs_with_jaks();
+        let mut old = Vec::new();
+        for file in JAKS {
+            // Number by number: 0.0.10 is newer than 0.0.9 but older than what is shipped.
+            old.push(unsigned_as(&shipped().with_file_name(file), Some("0.0.10")));
+            fs::write(dirs.data().join(file), old.last().unwrap()).unwrap();
+        }
+        for order in [[dirs.bundled(), dirs.data()], [dirs.data(), dirs.bundled()]] {
+            let mut reg = PackRegistry::new();
+            order.iter().for_each(|dir| assert!(reg.discover_in_dir(dir) >= 3));
+            for (id, version) in [("jak1", "0.2.1"), ("jak2", "0.1.1"), ("jak3", "0.1.1")] {
+                let pack = reg.get(&format!("opengoal.{id}.starter")).unwrap();
+                assert_eq!(pack.manifest.pack_version.as_deref(), Some(version), "{id}");
+            }
+        }
+        dirs.refresh();
+        dirs.refresh();
+        for (file, old) in JAKS.iter().zip(&old) {
+            let now = fs::read(dirs.data().join(file)).unwrap();
+            assert_eq!(now, fs::read(shipped().with_file_name(file)).unwrap(), "{file}");
+            assert_eq!(&fs::read(dirs.data().join(format!("{file}.bak"))).unwrap(), old, "{file}");
+        }
+    }
+
+    #[test]
+    fn an_unsigned_copy_that_is_not_older_is_kept() {
+        let jak1 = shipped().with_file_name(JAKS[0]);
+        // Newer, the same version with the player's changes, and no version to compare.
+        for version in [Some("0.10.0"), Some("0.2.1"), Some("0.2.1-mine"), Some("junk"), None] {
+            let dirs = dirs_with_jaks();
+            let mine = unsigned_as(&jak1, version);
+            fs::write(dirs.data().join("mine.onehundo"), &mine).unwrap();
+            dirs.refresh();
+            assert_eq!(fs::read(dirs.data().join("mine.onehundo")).unwrap(), mine, "{version:?}");
+            assert!(!dirs.data().join(JAKS[0]).exists(), "{version:?}");
+            let mut reg = PackRegistry::new();
+            reg.discover_in_dir(&dirs.bundled());
+            reg.discover_in_dir(&dirs.data());
+            let pack = reg.get("opengoal.jak1.starter").unwrap();
+            assert_eq!(pack.manifest.pack_version.as_deref(), version, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn an_unsigned_bundled_pack_is_never_added_and_never_replaces_a_signed_one() {
+        let dirs = dirs_with_jaks();
+        dirs.refresh();
+        assert_eq!(fs::read_dir(dirs.data()).unwrap().count(), 1, "only the signed pack is added");
+
+        // A newer unsigned build of the signed pack does not replace it in the data folder.
+        fs::write(dirs.bundled().join(FILE), unsigned("9.0.0")).unwrap();
+        dirs.refresh();
+        assert_eq!(dirs.data_bytes(), fs::read(shipped()).unwrap());
+        assert_eq!(fs::read_dir(dirs.data()).unwrap().count(), 1);
+
+        // Nor does one replace a pack signed with someone else's key, or one whose signature is broken.
+        let status = |bytes: &[u8]| load_pack_from_zip_bytes(bytes, "x").unwrap().verification.status;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../onehundo-protocol/conformance/fixtures/packs/signed");
+        let signed_by_others = fs::read_dir(fixture)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| fs::read(e.path()).ok())
+            .filter(|b| load_pack_from_zip_bytes(b, "x").is_ok())
+            .find(|b| !matches!(status(b), PackVerificationStatus::Unsigned | PackVerificationStatus::VerifiedTrustedKey))
+            .expect("a fixture signed with another key");
+        let theirs = dirs.data().join("theirs.onehundo");
+        fs::write(&theirs, &signed_by_others).unwrap();
+        fs::write(dirs.bundled().join("theirs.onehundo"), unsigned_as(&theirs, Some("99.0.0"))).unwrap();
+        dirs.refresh();
+        assert_eq!(fs::read(&theirs).unwrap(), signed_by_others);
     }
 
     #[test]
