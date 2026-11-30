@@ -1,6 +1,7 @@
 # Rust build outputs & backups
 /target/
 **/target/
+/dist/
 **/*.rs.bk
 
 # Local SQLite databases, runtime sockets & lockfiles

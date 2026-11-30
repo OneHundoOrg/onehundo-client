@@ -22,7 +22,7 @@ If you only have this repository, these rules are the minimum:
 ```bash
 cargo check --offline --all-targets
 cargo build --offline --bins && cargo test --offline
-bash scripts/package-linux.sh   # in the Debian 12 container (README.md): dist/OneHundo-x86_64.AppImage + .sha256; copy both to ../onehundo-platform/src/site/downloads/
+bash scripts/package-linux.sh   # in the Debian 12 container (README.md): dist/ (ignored by git). Releases: the v* tag builds it, the owner signs that file
 gcc -std=c99 -pedantic -Wall -Wextra -Werror -I../onehundo-protocol/include -fsyntax-only \
   integrations/emulators/plane_a_emulator_harness.c \
   integrations/static-recompilations/plane_a_recomp_harness.c \
