@@ -77,8 +77,10 @@ impl Host {
         self.release(version, image, image.len(), &sha256_hex(image));
     }
 
+    /// No release keys unless a test sets its own, whatever the bundled keyring holds.
     fn updater(&self, dir: &Path, target: Option<PathBuf>) -> Updater {
         Updater::new(dir.join("config"), format!("{}/latest.json", self.base), "0.1.9", target)
+            .with_release_keys(TrustedKeyring::empty())
     }
 
     fn downloads(&self) -> usize {
