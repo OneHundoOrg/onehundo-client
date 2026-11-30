@@ -96,7 +96,11 @@ mod tests {
     fn release_keys_and_pack_keys_are_never_the_same() {
         let packs = TrustedKeyring::bundled();
         assert_eq!(packs.len(), 1);
-        for key in bundled_release_keys().keys() {
+        let releases = bundled_release_keys();
+        let [release] = releases.keys() else { panic!("one release key") };
+        assert_eq!(release.key_id, "onehundo-release-2026-12");
+        assert!(!VerifyingKey::from_bytes(&release.public_key).unwrap().is_weak());
+        for key in releases.keys() {
             assert!(packs.keys().iter().all(|p| p.public_key != key.public_key && p.key_id != key.key_id));
         }
     }

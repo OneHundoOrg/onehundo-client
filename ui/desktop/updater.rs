@@ -6,7 +6,7 @@
 //! What an update is trusted on: the release feed's address is fixed in the app and HTTPS only, and
 //! the file must match the feed's size and SHA-256, be an AppImage, be newer than this version, and
 //! report that version when run. With a release key in the bundled keyring the release must also be
-//! signed by it (`release_signature.rs`); the keyring is empty until that key is minted.
+//! signed by it (`release_signature.rs`); an empty keyring would leave it to HTTPS and the checksum.
 
 use crate::core::autostart::running_appimage;
 use crate::core::config::{default_config_dir, write_secret_file};

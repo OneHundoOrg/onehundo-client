@@ -1,4 +1,11 @@
 {
   "keyring_version": "0.1.0",
-  "keys": []
+  "keys": [
+    {
+      "key_id": "onehundo-release-2026-12",
+      "public_key": "e2c9acef9936fcd8227124b58393136dadcec197d244396554f41cf416370fd8",
+      "publisher": "OneHundo",
+      "note": "Desktop release key (decision 0054). App releases only: never signs packs."
+    }
+  ]
 }
