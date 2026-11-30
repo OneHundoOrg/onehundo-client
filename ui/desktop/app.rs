@@ -1557,7 +1557,7 @@ impl OneHundoApp {
             setting_row(
                 ui,
                 "Show over fullscreen games",
-                "GNOME and SteamOS Gaming Mode may still hide banners in exclusive fullscreen. Use borderless windowed mode there, or rely on the unlock sound.",
+                "SteamOS Gaming Mode may still hide banners in exclusive fullscreen. Use borderless windowed mode there, or rely on the unlock sound.",
                 &mut settings.show_over_fullscreen,
             );
             ui.add_space(12.0);
