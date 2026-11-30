@@ -563,7 +563,10 @@ fn run_notify_test(args: &[String]) {
         })
         .unwrap_or_else(|| "Desktop unlock notification test (no progress modified).".to_string());
 
-    let mgr = NotificationManager::new(true);
+    let settings = load_or_init_config(&default_config_dir())
+        .map(|cfg| cfg.notification_settings)
+        .unwrap_or_default();
+    let mgr = NotificationManager::with_settings(true, settings);
     let report = mgr.notify_test_sync(
         &resolved_game_id,
         Some(&resolved_game_title),
@@ -599,6 +602,8 @@ fn run_notify_test(args: &[String]) {
         eprintln!("Notification error: {}", err);
         std::process::exit(1);
     }
+    // This process put the banner up, so it has to stay to take it down again.
+    mgr.settle(Duration::from_secs(6));
 }
 
 fn run_watches(args: &[String]) {

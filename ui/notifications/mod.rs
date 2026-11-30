@@ -1,4 +1,11 @@
+mod chime;
+mod outstanding;
+
+use crate::core::config::NotificationSettings;
 use crate::core::types::{now_rfc3339, ProgressionMode, TrustTier, VerificationState};
+use chime::Chime;
+use notify_rust::{Hint, Notification, NotificationHandle, Timeout, Urgency};
+use outstanding::Outstanding;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::fs;
@@ -6,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -124,8 +131,13 @@ impl SessionNotificationTracker {
 /// for a separate daemon's answer (`sync/http.rs`).
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(8);
 
-fn spawn_guarded(
-    send: impl FnOnce() -> Result<(), String> + Send + 'static,
+/// How long an unlock banner stays over a fullscreen game.
+const BANNER_TIME: Duration = Duration::from_secs(5);
+
+/// Runs `send` on its own thread and reports its outcome, then runs `after` with what it made.
+fn spawn_guarded<T: 'static>(
+    send: impl FnOnce() -> Result<T, String> + Send + 'static,
+    after: impl FnOnce(T) + Send + 'static,
 ) -> Receiver<Result<(), String>> {
     let (tx, rx) = mpsc::channel();
     let failed = tx.clone();
@@ -134,10 +146,16 @@ fn spawn_guarded(
         .spawn(move || {
             let result = catch_unwind(AssertUnwindSafe(send))
                 .unwrap_or_else(|_| Err("The notification could not be sent.".to_string()));
-            if let Err(err) = &result {
-                crate::log_line!("[onehundo-notify-error] {}", err);
+            match result {
+                Ok(sent) => {
+                    let _ = tx.send(Ok(()));
+                    let _ = catch_unwind(AssertUnwindSafe(move || after(sent)));
+                }
+                Err(err) => {
+                    crate::log_line!("[onehundo-notify-error] {}", err);
+                    let _ = tx.send(Err(err));
+                }
             }
-            let _ = tx.send(result);
         });
     if let Err(e) = spawned {
         crate::log_line!("[onehundo-notify-error] no thread for the notification: {}", e);
@@ -154,16 +172,63 @@ fn await_dispatch(rx: &Receiver<Result<(), String>>, timeout: Duration) -> Resul
     })
 }
 
+fn is_unlock(kind: &str) -> bool {
+    matches!(kind, "achievement_unlock" | "test_notification")
+}
+
+/// The notification as it goes over D-Bus. Only unlocks (and the test, which previews one) are
+/// shown over fullscreen games or sound; everything else keeps the desktop's defaults.
+fn build_notification(
+    ev: &NotificationEvent,
+    icon: Option<&str>,
+    settings: NotificationSettings,
+    has_player: bool,
+) -> Notification {
+    let mut notif = Notification::new();
+    notif
+        .appname(ev.app_name.as_deref().unwrap_or("OneHundo"))
+        .summary(&ev.title)
+        .body(&ev.body);
+    match icon {
+        Some(icon) => notif.icon(icon).image_path(icon),
+        None => notif.icon("onehundo"),
+    };
+    if is_unlock(&ev.kind) {
+        if settings.show_over_fullscreen {
+            notif
+                .urgency(Urgency::Critical)
+                .timeout(Timeout::Milliseconds(BANNER_TIME.as_millis() as u32));
+        } else {
+            notif.urgency(Urgency::Normal);
+        }
+        // With no player of ours, the desktop may have a sound of its own. Never both.
+        if settings.unlock_sound && !has_player {
+            notif.hint(Hint::SoundName("complete".to_string()));
+        }
+    }
+    notif
+}
+
 pub struct NotificationManager {
     os_toasts_enabled: bool,
+    settings: Mutex<NotificationSettings>,
+    chime: Arc<Chime>,
+    outstanding: Outstanding,
     history: Mutex<VecDeque<NotificationEvent>>,
     max_history: usize,
 }
 
 impl NotificationManager {
     pub fn new(os_toasts_enabled: bool) -> Self {
+        Self::with_settings(os_toasts_enabled, NotificationSettings::default())
+    }
+
+    pub fn with_settings(os_toasts_enabled: bool, settings: NotificationSettings) -> Self {
         Self {
             os_toasts_enabled,
+            settings: Mutex::new(settings),
+            chime: Arc::new(Chime::default()),
+            outstanding: Outstanding::default(),
             history: Mutex::new(VecDeque::with_capacity(64)),
             max_history: 64,
         }
@@ -171,6 +236,20 @@ impl NotificationManager {
 
     pub fn os_toasts_enabled(&self) -> bool {
         self.os_toasts_enabled
+    }
+
+    pub fn settings(&self) -> NotificationSettings {
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_settings(&self, settings: NotificationSettings) {
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+    }
+
+    /// Gives banners and the sound `time` to end by themselves, then takes them down. Called
+    /// before the process ends.
+    pub fn settle(&self, time: Duration) {
+        self.outstanding.settle(time);
     }
 
     fn icon_asset_for_kind(kind: &str) -> (&'static str, &'static [u8]) {
@@ -181,11 +260,11 @@ impl NotificationManager {
         }
     }
 
-    fn notification_icon_cache_dir() -> PathBuf {
+    fn cache_dir(name: &str) -> PathBuf {
         if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
             let trimmed = xdg.trim();
             if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("onehundo").join("icons");
+                return PathBuf::from(trimmed).join("onehundo").join(name);
             }
         }
         if let Ok(home) = std::env::var("HOME") {
@@ -194,16 +273,20 @@ impl NotificationManager {
                 return PathBuf::from(trimmed)
                     .join(".cache")
                     .join("onehundo")
-                    .join("icons");
+                    .join(name);
             }
         }
-        std::env::temp_dir().join("onehundo-icons")
+        std::env::temp_dir().join(format!("onehundo-{}", name))
     }
 
     pub fn ensure_cached_icon_in_dir(dir: &Path, kind: &str) -> Result<PathBuf, String> {
         let (filename, bytes) = Self::icon_asset_for_kind(kind);
+        Self::ensure_cached_file(dir, filename, bytes)
+    }
+
+    fn ensure_cached_file(dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         fs::create_dir_all(dir)
-            .map_err(|e| format!("failed creating notification icon dir {:?}: {}", dir, e))?;
+            .map_err(|e| format!("failed creating notification cache dir {:?}: {}", dir, e))?;
         let target = dir.join(filename);
         if let Ok(meta) = fs::metadata(&target) {
             if meta.len() == bytes.len() as u64 {
@@ -212,19 +295,19 @@ impl NotificationManager {
         }
         let tmp = dir.join(format!(".{}.{}.tmp", filename, std::process::id()));
         fs::write(&tmp, bytes)
-            .map_err(|e| format!("failed writing notification icon {:?}: {}", tmp, e))?;
+            .map_err(|e| format!("failed writing notification file {:?}: {}", tmp, e))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
         }
         fs::rename(&tmp, &target)
-            .map_err(|e| format!("failed finalizing notification icon {:?}: {}", target, e))?;
+            .map_err(|e| format!("failed finalizing notification file {:?}: {}", target, e))?;
         Ok(target)
     }
 
     fn ensure_cached_icon(kind: &str) -> Option<PathBuf> {
-        let dir = Self::notification_icon_cache_dir();
+        let dir = Self::cache_dir("icons");
         Self::ensure_cached_icon_in_dir(&dir, kind).ok()
     }
 
@@ -387,26 +470,40 @@ impl NotificationManager {
         });
     }
 
+    /// Returns the handle of a banner that has to be taken down again.
     fn dispatch_os_notification(
-        kind: &str,
-        app_name: &str,
-        title: &str,
-        body: &str,
-    ) -> Result<(), String> {
-        let icon_path = Self::ensure_cached_icon(kind);
-        let mut notif = notify_rust::Notification::new();
-        notif.appname(app_name).summary(title).body(body);
-        if let Some(icon_str) = icon_path.as_deref().and_then(Path::to_str) {
-            notif.icon(icon_str).image_path(icon_str);
-        } else {
-            notif.icon("onehundo");
+        ev: &NotificationEvent,
+        settings: NotificationSettings,
+        chime: &Chime,
+        outstanding: &Outstanding,
+    ) -> Result<Option<NotificationHandle>, String> {
+        let mut has_player = false;
+        if is_unlock(&ev.kind) && settings.unlock_sound {
+            let players = chime::find_players(std::env::var_os("PATH").as_deref());
+            if !players.is_empty() {
+                match Self::ensure_cached_file(&Self::cache_dir("sounds"), chime::WAV_FILE, chime::WAV) {
+                    Ok(wav) => {
+                        has_player = true;
+                        chime.play(players, wav, outstanding);
+                    }
+                    Err(e) => crate::log_line!("[onehundo-chime] no sound: {}", e),
+                }
+            }
         }
+
+        let icon_path = Self::ensure_cached_icon(&ev.kind);
+        let icon = icon_path.as_deref().and_then(Path::to_str);
+        let notif = build_notification(ev, icon, settings, has_player);
         match notif.show() {
-            Ok(_) => Ok(()),
+            // Plasma, GNOME and (by default) swaync never expire a critical notification, whatever
+            // its timeout says: it would stay over the game until dismissed.
+            Ok(handle) => Ok((notif.timeout != Timeout::Default).then_some(handle)),
             Err(dbus_err) => {
                 // Fallback to notify-send CLI when running in environments without zbus support.
-                match Self::run_notify_send(icon_path.as_deref(), app_name, title, body) {
-                    Ok(()) => Ok(()),
+                // Normal urgency: there is no handle to take a critical banner down with.
+                let app_name = ev.app_name.as_deref().unwrap_or("OneHundo");
+                match Self::run_notify_send(icon_path.as_deref(), app_name, &ev.title, &ev.body) {
+                    Ok(()) => Ok(None),
                     Err(cli_err) => Err(format!("notify-rust: {}; {}", dbus_err, cli_err)),
                 }
             }
@@ -453,12 +550,20 @@ impl NotificationManager {
 
     /// Sends the toast on its own thread. Every failure, a panic in the D-Bus stack included, is
     /// logged there and handed to the receiver; none reaches the caller's thread.
-    fn spawn_dispatch(ev: &NotificationEvent) -> Receiver<Result<(), String>> {
-        let kind = ev.kind.clone();
-        let app_name = ev.app_name.as_deref().unwrap_or("OneHundo").to_string();
-        let title = ev.title.clone();
-        let body = ev.body.clone();
-        spawn_guarded(move || Self::dispatch_os_notification(&kind, &app_name, &title, &body))
+    fn spawn_dispatch(&self, ev: &NotificationEvent) -> Receiver<Result<(), String>> {
+        let (ev, settings) = (ev.clone(), self.settings());
+        let (chime, outstanding) = (Arc::clone(&self.chime), self.outstanding.clone());
+        let (running, held) = (outstanding.begin(), outstanding.clone());
+        spawn_guarded(
+            move || Self::dispatch_os_notification(&ev, settings, &chime, &outstanding),
+            move |banner| {
+                let _running = running;
+                if let Some(banner) = banner {
+                    held.hold(BANNER_TIME);
+                    banner.close();
+                }
+            },
+        )
     }
 
     fn push_and_dispatch(&self, ev: NotificationEvent) {
@@ -468,7 +573,7 @@ impl NotificationManager {
     fn push_and_dispatch_async_report(&self, ev: NotificationEvent) -> NotificationDispatchReport {
         crate::log_line!("[onehundo-notify] {}: {}", ev.title, ev.body);
         if self.os_toasts_enabled {
-            drop(Self::spawn_dispatch(&ev));
+            drop(self.spawn_dispatch(&ev));
         }
         self.record_history(ev.clone());
         NotificationDispatchReport {
@@ -483,7 +588,7 @@ impl NotificationManager {
     fn push_and_dispatch_sync(&self, ev: NotificationEvent) -> NotificationDispatchReport {
         crate::log_line!("[onehundo-notify] {}: {}", ev.title, ev.body);
         let (dispatched, error) = if self.os_toasts_enabled {
-            match await_dispatch(&Self::spawn_dispatch(&ev), DISPATCH_TIMEOUT) {
+            match await_dispatch(&self.spawn_dispatch(&ev), DISPATCH_TIMEOUT) {
                 Ok(()) => (true, None),
                 Err(err) => (false, Some(err)),
             }
@@ -588,13 +693,13 @@ mod tests {
 
     #[test]
     fn a_panic_while_sending_becomes_an_error() {
-        let rx = spawn_guarded(|| panic!("D-Bus runtime could not start"));
+        let rx = spawn_guarded(|| -> Result<(), String> { panic!("D-Bus runtime could not start") }, |_| ());
         assert!(await_dispatch(&rx, Duration::from_secs(5)).is_err());
     }
 
     #[test]
     fn a_failure_while_sending_is_reported_as_is() {
-        let rx = spawn_guarded(|| Err("no notification service".to_string()));
+        let rx = spawn_guarded(|| Err::<(), _>("no notification service".to_string()), |_| ());
         assert_eq!(
             await_dispatch(&rx, Duration::from_secs(5)),
             Err("no notification service".to_string())
@@ -607,12 +712,89 @@ mod tests {
         let rx = spawn_guarded(move || {
             let _ = held.recv();
             Ok(())
-        });
+        }, |_| ());
         let err = await_dispatch(&rx, Duration::from_millis(50)).unwrap_err();
         assert!(err.contains("did not answer"), "{err}");
         // The late answer goes nowhere and breaks nothing.
         drop(rx);
         drop(release);
+    }
+
+    #[test]
+    fn taking_the_banner_down_never_delays_or_fails_the_answer() {
+        let (release, held) = mpsc::channel::<()>();
+        let rx = spawn_guarded(
+            || Ok(7),
+            move |sent| {
+                assert_eq!(sent, 7);
+                let _ = held.recv();
+                panic!("the notification service went away");
+            },
+        );
+        assert_eq!(await_dispatch(&rx, Duration::from_secs(5)), Ok(()));
+        drop(release);
+    }
+
+    fn event(kind: &str) -> NotificationEvent {
+        NotificationEvent {
+            kind: kind.to_string(),
+            ..NotificationManager::build_unlock_event(
+                kind,
+                "sony.bloodborne",
+                Some("Bloodborne"),
+                "Yharnam Sunrise",
+                "Finish the game",
+                ProgressionMode::Standard,
+                TrustTier::Local,
+                VerificationState::Unverified,
+            )
+        }
+    }
+
+    fn built(kind: &str, over_fullscreen: bool, sound: bool, has_player: bool) -> Notification {
+        let settings = NotificationSettings {
+            show_over_fullscreen: over_fullscreen,
+            unlock_sound: sound,
+        };
+        build_notification(&event(kind), Some("/icon.png"), settings, has_player)
+    }
+
+    fn hints(notif: &Notification) -> Vec<Hint> {
+        notif.hints.iter().cloned().collect()
+    }
+
+    #[test]
+    fn unlocks_over_fullscreen_are_critical_with_a_timeout() {
+        for kind in ["achievement_unlock", "test_notification"] {
+            let shown = built(kind, true, true, true);
+            assert!(hints(&shown).contains(&Hint::Urgency(Urgency::Critical)), "{kind}");
+            assert_eq!(Urgency::Critical as u8, 2);
+            assert_eq!(shown.timeout, Timeout::Milliseconds(5000), "{kind}");
+            assert_eq!((shown.appname.as_str(), shown.body.as_str()), ("Bloodborne", "Finish the game"));
+
+            let normal = built(kind, false, true, true);
+            assert!(hints(&normal).contains(&Hint::Urgency(Urgency::Normal)), "{kind}");
+            assert!(!hints(&normal).contains(&Hint::Urgency(Urgency::Critical)), "{kind}");
+            assert_eq!(Urgency::Normal as u8, 1);
+            assert_eq!(normal.timeout, Timeout::Default, "{kind}");
+        }
+    }
+
+    #[test]
+    fn other_notifications_never_cover_the_game_or_sound() {
+        for kind in ["game_active", "trust_downgrade", "frame_gap"] {
+            let notif = built(kind, true, true, false);
+            assert_eq!(hints(&notif), [Hint::ImagePath("/icon.png".to_string())], "{kind}");
+            assert_eq!(notif.timeout, Timeout::Default, "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_desktops_sound_stands_in_only_when_no_player_is_found() {
+        let named = Hint::SoundName("complete".to_string());
+        assert!(hints(&built("achievement_unlock", true, true, false)).contains(&named));
+        assert!(!hints(&built("achievement_unlock", true, true, true)).contains(&named), "never two sounds");
+        assert!(!hints(&built("achievement_unlock", true, false, false)).contains(&named), "turned off");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 mod common;
 
-use onehundo_client::core::config::DaemonConfig;
+use onehundo_client::core::config::{DaemonConfig, NotificationSettings};
 use onehundo_client::core::engine::DaemonEngine;
 use onehundo_client::core::types::{IngestionPlane, ProgressionMode, TrustTier};
 use onehundo_client::diagnostics::server::start_health_http_server;
@@ -359,6 +359,67 @@ fn desktop_backend_tray_autostart_auth_and_loopback_http() {
     shutdown.store(true, Ordering::SeqCst);
     let _ = handle.join();
     backend.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn notification_settings_default_on_and_are_kept() {
+    let dir = common::temp_test_dir("notification_settings");
+    let cfg = || DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        socket_path: dir.join("onehundo.sock"),
+        packs_dirs: Vec::new(),
+        notifications_enabled: false,
+        platform_url: None,
+        ..Default::default()
+    };
+    let both = |show_over_fullscreen, unlock_sound| NotificationSettings {
+        show_over_fullscreen,
+        unlock_sound,
+    };
+    let engine = DaemonEngine::initialize(cfg()).expect("init engine");
+    let snapshot = |e: &DaemonEngine| e.health_snapshot().unwrap().notification_settings;
+    assert_eq!(snapshot(&engine), Some(both(true, true)));
+
+    // Over the local API one setting changes without touching the other.
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (addr, server) =
+        start_health_http_server(Arc::clone(&engine), "127.0.0.1:0", Arc::clone(&shutdown))
+            .expect("bind test health server");
+    let post = |body: &str| {
+        let url = format!("http://{}/notifications/settings", addr);
+        http_request("POST", &url, None, Some(body), None).unwrap().status
+    };
+    assert_eq!(post(r#"{"unlock_sound":false}"#), 200);
+    assert_eq!(snapshot(&engine), Some(both(true, false)));
+    assert_eq!(post(r#"{"unlock_sound":"loud"}"#), 400);
+    assert_eq!(snapshot(&engine), Some(both(true, false)));
+
+    // From the window, which holds the engine.
+    let backend = DesktopBackend::from_test_engine(Arc::clone(&engine), dir.join("a.desktop")).unwrap();
+    backend.set_notification_settings(both(false, true)).unwrap();
+    assert_eq!(snapshot(&engine), Some(both(false, true)));
+
+    // Saving something else keeps them, and so does a restart.
+    engine.set_tracking_paused(true);
+    shutdown.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    drop((backend, engine));
+    let reopened = DaemonEngine::initialize(cfg()).expect("reopen engine");
+    assert_eq!(snapshot(&reopened), Some(both(false, true)));
+    reopened.set_notification_settings(both(true, false)).unwrap();
+    drop(reopened);
+    let reopened = DaemonEngine::initialize(cfg()).expect("reopen engine again");
+    assert_eq!(snapshot(&reopened), Some(both(true, false)));
+
+    // A setting that can't be saved isn't applied either.
+    fs::remove_dir_all(dir.join("cfg")).unwrap();
+    fs::write(dir.join("cfg"), "a file where the config dir was").unwrap();
+    assert!(reopened.set_notification_settings(both(false, true)).is_err());
+    assert_eq!(snapshot(&reopened), Some(both(true, false)));
+
+    drop(reopened);
     let _ = fs::remove_dir_all(&dir);
 }
 

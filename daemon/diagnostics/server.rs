@@ -32,6 +32,14 @@ struct SessionPauseReq {
 }
 
 #[derive(Deserialize)]
+struct NotificationSettingsReq {
+    #[serde(default)]
+    show_over_fullscreen: Option<bool>,
+    #[serde(default)]
+    unlock_sound: Option<bool>,
+}
+
+#[derive(Deserialize)]
 struct AuthCredentialsReq {
     #[serde(default)]
     api_key: Option<String>,
@@ -650,6 +658,34 @@ fn handle_http_conn(
                 serde_json::json!({ "error": e }).to_string(),
             ),
         },
+        ("POST", "/notifications/settings") => {
+            let saved = serde_json::from_str::<NotificationSettingsReq>(&full_body)
+                .map_err(|e| ("400 Bad Request", e.to_string()))
+                .and_then(|req| {
+                    let mut settings = engine.notifications.settings();
+                    if let Some(on) = req.show_over_fullscreen {
+                        settings.show_over_fullscreen = on;
+                    }
+                    if let Some(on) = req.unlock_sound {
+                        settings.unlock_sound = on;
+                    }
+                    engine
+                        .set_notification_settings(settings)
+                        .map_err(|e| ("500 Internal Server Error", e))
+                });
+            match saved {
+                Ok(()) => (
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    serde_json::json!(engine.notifications.settings()).to_string(),
+                ),
+                Err((status, e)) => (
+                    status,
+                    "application/json; charset=utf-8",
+                    serde_json::json!({ "error": e }).to_string(),
+                ),
+            }
+        }
         ("POST", "/session/pause") => match serde_json::from_str::<SessionPauseReq>(&full_body) {
             Ok(req) => {
                 let tracking_paused = engine.set_tracking_paused(req.paused);

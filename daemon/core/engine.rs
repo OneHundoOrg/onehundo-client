@@ -1,6 +1,6 @@
 use crate::core::config::{
     generate_uuid_v4, load_credentials, load_or_init_config, save_config, save_credentials,
-    Credentials, DaemonConfig, WatchedObservationDir,
+    Credentials, DaemonConfig, NotificationSettings, WatchedObservationDir,
 };
 use crate::core::process_monitor::{
     discover_process_observation_dirs_with_globs, format_edition_or_pack,
@@ -92,6 +92,9 @@ impl DaemonEngine {
         if !config.tracking_paused {
             config.tracking_paused = loaded_cfg.tracking_paused;
         }
+        config.notification_settings.show_over_fullscreen &=
+            loaded_cfg.notification_settings.show_over_fullscreen;
+        config.notification_settings.unlock_sound &= loaded_cfg.notification_settings.unlock_sound;
         for w in loaded_cfg.watched_observation_dirs {
             if !config.watched_observation_dirs.iter().any(|x| x.path == w.path) {
                 config.watched_observation_dirs.push(w);
@@ -123,7 +126,10 @@ impl DaemonEngine {
         };
 
         Ok(Arc::new(Self {
-            notifications: NotificationManager::new(config.notifications_enabled),
+            notifications: NotificationManager::with_settings(
+                config.notifications_enabled,
+                config.notification_settings,
+            ),
             config,
             credentials: Mutex::new(creds),
             account_username: Mutex::new(initial_username),
@@ -155,7 +161,16 @@ impl DaemonEngine {
         persist_cfg.watched_observation_dirs = self.list_watch_overrides();
         persist_cfg.account_username = self.account_username.lock().unwrap().clone();
         persist_cfg.tracking_paused = self.is_tracking_paused();
+        persist_cfg.notification_settings = self.notifications.settings();
         save_config(&self.config.config_dir, &persist_cfg)
+    }
+
+    /// Applies the settings to the next notification and saves them; if that fails, nothing changes.
+    pub fn set_notification_settings(&self, settings: NotificationSettings) -> Result<(), String> {
+        let previous = self.notifications.settings();
+        self.notifications.set_settings(settings);
+        self.persist_current_config()
+            .inspect_err(|_| self.notifications.set_settings(previous))
     }
 
     pub fn is_tracking_paused(&self) -> bool {
@@ -1930,6 +1945,7 @@ impl DaemonEngine {
             account_signed_in,
             account_username,
             platform_url,
+            notification_settings: Some(self.notifications.settings()),
             loaded_packs_count,
             pack_load_errors_count,
             total_journal_events: stats.total_events,

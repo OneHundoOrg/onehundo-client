@@ -4,6 +4,7 @@ use crate::core::autostart::{
 };
 use crate::core::config::{
     desktop_default_config, load_or_init_config, save_config, save_credentials, Credentials,
+    NotificationSettings,
 };
 use crate::core::engine::DaemonEngine;
 use crate::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
@@ -228,6 +229,26 @@ impl DesktopBackend {
 
     pub fn send_test_notification(&self) -> Result<String, String> {
         self.test_notification_job()()
+    }
+
+    pub fn set_notification_settings(&self, settings: NotificationSettings) -> Result<(), String> {
+        match &self.kind {
+            BackendKind::Embedded { engine, .. } => engine.set_notification_settings(settings),
+            BackendKind::Attached { base_url, .. } => {
+                let body = serde_json::json!(settings).to_string();
+                let resp = http_request(
+                    "POST",
+                    &format!("{}/notifications/settings", base_url),
+                    None,
+                    Some(&body),
+                    None,
+                )?;
+                if resp.status >= 300 {
+                    return Err(format!("Could not save the setting (HTTP {})", resp.status));
+                }
+                Ok(())
+            }
+        }
     }
 
     pub fn add_game_folder(

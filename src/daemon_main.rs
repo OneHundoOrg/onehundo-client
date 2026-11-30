@@ -1,4 +1,4 @@
-use crate::core::config::{save_credentials, DaemonConfig, WatchedObservationDir};
+use crate::core::config::{replace_api_key, DaemonConfig, WatchedObservationDir};
 use crate::core::engine::DaemonEngine;
 use crate::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
 use crate::core::runner::start_daemon_runtime;
@@ -206,6 +206,14 @@ pub fn run(args: &[String]) {
         }
     };
 
+    // Before the engine reads them: a changed key takes the previous account's device and name out.
+    if let Some(key) = api_key_arg {
+        if let Err(e) = replace_api_key(&cfg.config_dir, &key) {
+            crate::log_line!("[onehundod] Failed saving credentials: {}", e);
+            std::process::exit(1);
+        }
+    }
+
     let engine = match DaemonEngine::initialize(cfg) {
         Ok(e) => e,
         Err(err) => {
@@ -217,15 +225,6 @@ pub fn run(args: &[String]) {
     if let Some(mode) = initial_mode {
         let _ = engine.set_progression_mode(None, mode);
         crate::out_line!("[onehundod] Initial progression mode set to {}", mode.as_str());
-    }
-
-    if let Some(key) = api_key_arg {
-        let mut creds = engine.credentials.lock().unwrap();
-        creds.api_key = Some(key);
-        if let Err(e) = save_credentials(&engine.config.config_dir, &creds) {
-            crate::log_line!("[onehundod] Failed saving credentials: {}", e);
-            std::process::exit(1);
-        }
     }
 
     for p in extra_packs {

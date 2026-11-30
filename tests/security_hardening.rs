@@ -268,3 +268,60 @@ fn set_api_key_never_leaves_the_previous_accounts_device_token() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn daemon_api_key_option_never_leaves_the_previous_accounts_device_token() {
+    let dir = common::temp_test_dir("daemon_api_key");
+    let cfg_dir = dir.join("cfg");
+    let runtime_dir = dir.join("run");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    let mut cfg = load_or_init_config(&cfg_dir).unwrap();
+    cfg.account_username = Some("playerone".to_string());
+    save_config(&cfg_dir, &cfg).unwrap();
+    let first = Credentials {
+        api_key: Some("oh_live_first".to_string()),
+        device_id: Some("device-1".to_string()),
+        device_token: Some("token-1".to_string()),
+    };
+    save_credentials(&cfg_dir, &first).unwrap();
+
+    // Runs the daemon until it is up (its socket exists), so it has read what it was given.
+    let run_with_key = |key: &str| {
+        let socket = runtime_dir.join("onehundo.sock");
+        let _ = fs::remove_file(&socket);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_onehundod"));
+        common::isolated_daemon_env(&mut cmd, &dir)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env_remove("ONEHUNDO_SOCKET")
+            .env_remove("ONEHUNDO_LOCK_FILE")
+            .env_remove("ONEHUNDO_API_KEY")
+            .arg("--config-dir")
+            .arg(&cfg_dir)
+            .arg("--data-dir")
+            .arg(dir.join("data"))
+            .args(["--health-addr", "none", "--retroarch-addr", "none", "--no-notify"])
+            .args(["--api-key", key])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _daemon = common::DaemonGuard::new(cmd.spawn().expect("spawn onehundod"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(std::time::Instant::now() < deadline, "daemon never came up");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let creds = load_credentials(&cfg_dir);
+        (creds, load_or_init_config(&cfg_dir).unwrap().account_username)
+    };
+
+    // The same key is the same account.
+    let (creds, name) = run_with_key("oh_live_first");
+    assert_eq!(creds.active_bearer(), Some("token-1"));
+    assert_eq!(name.as_deref(), Some("playerone"));
+
+    let (creds, name) = run_with_key("oh_live_second");
+    assert_eq!(creds.active_bearer(), Some("oh_live_second"));
+    assert_eq!((creds.device_id, creds.device_token), (None, None));
+    assert_eq!(name, None);
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -32,6 +32,24 @@ pub struct WatchedObservationDir {
     pub canonical_game_id: Option<String>,
 }
 
+/// How unlocks are announced (Account tab, Notifications).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    /// Unlock banners are sent as critical, the only urgency desktops show over a fullscreen game.
+    pub show_over_fullscreen: bool,
+    pub unlock_sound: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            show_over_fullscreen: true,
+            unlock_sound: true,
+        }
+    }
+}
+
 /// Generate a RFC 4122 UUID v4 using OS randomness (`/dev/urandom`) with monotonic fallback.
 pub fn generate_uuid_v4() -> String {
     let mut bytes = [0u8; 16];
@@ -168,6 +186,8 @@ pub struct DaemonConfig {
     pub sync_interval_ms: u64,
     pub sync_batch_size: usize,
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub notification_settings: NotificationSettings,
     pub shm_poll_interval_ms: u64,
     #[serde(default = "default_plane_a_max_frame_gaps_before_downgrade")]
     pub plane_a_max_frame_gaps_before_downgrade: u64,
@@ -210,6 +230,7 @@ impl Default for DaemonConfig {
             sync_interval_ms: 2_500,
             sync_batch_size: 100,
             notifications_enabled: true,
+            notification_settings: NotificationSettings::default(),
             shm_poll_interval_ms: 2,
             plane_a_max_frame_gaps_before_downgrade: default_plane_a_max_frame_gaps_before_downgrade(),
             watched_observation_dirs: Vec::new(),
@@ -426,6 +447,35 @@ pub fn write_secret_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_settings_default_on_and_survive_a_round_trip() {
+        let on = NotificationSettings { show_over_fullscreen: true, unlock_sound: true };
+        assert_eq!(DaemonConfig::default().notification_settings, on);
+
+        // A config from before the settings, or with only one of them, gets the defaults.
+        let mut json = serde_json::to_value(DaemonConfig::default()).unwrap();
+        json.as_object_mut().unwrap().remove("notification_settings");
+        let old: DaemonConfig = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(old.notification_settings, on);
+        json["notification_settings"] = serde_json::json!({ "unlock_sound": false });
+        let partial: DaemonConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            partial.notification_settings,
+            NotificationSettings { show_over_fullscreen: true, unlock_sound: false }
+        );
+
+        let cfg = DaemonConfig {
+            notification_settings: NotificationSettings {
+                show_over_fullscreen: false,
+                unlock_sound: true,
+            },
+            ..Default::default()
+        };
+        let back: DaemonConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.notification_settings, cfg.notification_settings);
+    }
 
     #[test]
     fn a_new_api_key_drops_the_previous_accounts_device() {

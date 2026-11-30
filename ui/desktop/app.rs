@@ -1539,7 +1539,44 @@ impl OneHundoApp {
         });
 
         ui.add_space(14.0);
+        self.render_notifications_card(ui);
+        ui.add_space(14.0);
         self.render_updates_card(ui);
+    }
+
+    fn render_notifications_card(&mut self, ui: &mut egui::Ui) {
+        // A separate, older daemon has no such settings.
+        let Some(saved) = self.snapshot.as_ref().and_then(|s| s.notification_settings) else {
+            return;
+        };
+        let mut settings = saved;
+        grid_card(ui, None, |ui| {
+            ui.set_width(ui.available_width());
+            section_heading(ui, "Notifications");
+            ui.add_space(12.0);
+            setting_row(
+                ui,
+                "Show over fullscreen games",
+                "GNOME and SteamOS Gaming Mode may still hide banners in exclusive fullscreen. Use borderless windowed mode there, or rely on the unlock sound.",
+                &mut settings.show_over_fullscreen,
+            );
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(12.0);
+            setting_row(
+                ui,
+                "Play unlock sound",
+                "A short chime with each unlock.",
+                &mut settings.unlock_sound,
+            );
+        });
+        if settings != saved {
+            match self.backend.as_ref().map(|b| b.set_notification_settings(settings)) {
+                Some(Ok(())) => self.refresh_snapshot(),
+                Some(Err(e)) => self.set_banner(e, true),
+                None => {}
+            }
+        }
     }
 }
 
@@ -1559,6 +1596,17 @@ fn update_line(status: &UpdateStatus) -> String {
         (_, None, None) if status.checked => "Up to date.".to_string(),
         (_, None, None) => "Not checked yet.".to_string(),
     }
+}
+
+/// A named toggle with its explanation under it, which wraps instead of pushing the toggle out.
+fn setting_row(ui: &mut egui::Ui, label: &str, help: &str, value: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).font(semibold_font(14.0)).color(INK));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            toggle_switch(ui, value);
+        });
+    });
+    muted_label(ui, help);
 }
 
 /// The account's handle as shown: "@name", or nothing when no name is known.

@@ -19,6 +19,7 @@ impl DaemonRuntimeHandles {
         for h in self.handles {
             let _ = h.join();
         }
+        self.engine.notifications.settle(Duration::ZERO);
         let _ = std::fs::remove_file(&self.engine.config.socket_path);
     }
 }

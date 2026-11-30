@@ -1,6 +1,6 @@
 pub mod server;
 
-use crate::core::config::WatchedObservationDir;
+use crate::core::config::{NotificationSettings, WatchedObservationDir};
 use crate::core::session::SessionInfo;
 use crate::core::types::ProgressionMode;
 use crate::ipc::shm_arena::SlotOccupancy;
@@ -139,6 +139,9 @@ pub struct GameHealthSnapshot {
     pub account_username: Option<String>,
     #[serde(default)]
     pub platform_url: Option<String>,
+    /// Absent from a daemon that has no such settings.
+    #[serde(default)]
+    pub notification_settings: Option<NotificationSettings>,
     pub loaded_packs_count: usize,
     pub pack_load_errors_count: usize,
     pub total_journal_events: u64,
