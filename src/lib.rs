@@ -1,3 +1,6 @@
+// Both panic when the reader of our output is gone; use log_line! / out_line! (daemon/core/log.rs).
+#![deny(clippy::print_stderr, clippy::print_stdout)]
+
 pub mod daemon_main;
 
 #[path = "../daemon/core/mod.rs"]

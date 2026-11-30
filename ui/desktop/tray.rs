@@ -54,6 +54,21 @@ pub enum TrayCommand {
     Quit,
 }
 
+/// What closing the window does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAction {
+    /// The window goes, the app stays in the tray and keeps tracking.
+    HideToTray,
+    Exit,
+}
+
+/// Why the app stopped waiting in the tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayOutcome {
+    OpenWindow,
+    Quit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayModel {
     pub status: TrayStatus,
@@ -121,14 +136,15 @@ impl TrayModel {
         }
     }
 
-    /// Returns `true` when the native window should actually terminate, or `false` when
-    /// closing the window should minimize/hide to the tray while tracking continues.
-    pub fn handle_window_close_requested(&mut self) -> bool {
-        if self.quit_requested {
-            true
+    /// The window is closing. It hides to the tray only while a tray icon is really there to bring
+    /// it back; without one the app would keep running with no way to reach it.
+    pub fn handle_window_close_requested(&mut self, tray_shown: bool) -> CloseAction {
+        self.window_visible = false;
+        if self.quit_requested || !tray_shown {
+            self.quit_requested = true;
+            CloseAction::Exit
         } else {
-            self.window_visible = false;
-            false
+            CloseAction::HideToTray
         }
     }
 
@@ -193,6 +209,7 @@ impl TrayModel {
 mod linux_tray {
     use super::*;
     use ksni::blocking::TrayMethods;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::LazyLock;
 
     fn decode_sni_icon(png_bytes: &[u8]) -> Option<ksni::Icon> {
@@ -221,6 +238,8 @@ mod linux_tray {
         pub model: TrayModel,
         pub tx: Sender<TrayCommand>,
         pub ctx_holder: Arc<Mutex<Option<egui::Context>>>,
+        /// Whether the desktop has a tray showing our icon.
+        pub shown: Arc<AtomicBool>,
     }
 
     impl OneHundoLinuxTray {
@@ -232,15 +251,7 @@ mod linux_tray {
 
         fn send_and_wake(&self, cmd: TrayCommand) {
             let _ = self.tx.send(cmd);
-            if matches!(cmd, TrayCommand::OpenWindow | TrayCommand::OpenUpdates) {
-                if let Some(ctx) = self.ctx_holder.lock().unwrap().as_ref() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    ctx.request_repaint();
-                }
-            } else {
-                self.wake_ui();
-            }
+            self.wake_ui();
         }
     }
 
@@ -269,6 +280,17 @@ mod linux_tray {
                 description: self.model.tooltip_detail(),
                 ..Default::default()
             }
+        }
+
+        fn watcher_online(&self) {
+            self.shown.store(true, Ordering::SeqCst);
+        }
+
+        fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+            self.shown.store(false, Ordering::SeqCst);
+            crate::log_line!("[onehundo-tray] no system tray: {:?}", reason);
+            // Stay registered: the tray may come (back), at login or when the panel restarts.
+            true
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
@@ -344,11 +366,6 @@ mod linux_tray {
                     label: "Quit".to_string(),
                     activate: Box::new(|this: &mut Self| {
                         this.send_and_wake(TrayCommand::Quit);
-                        if let Some(ctx) = this.ctx_holder.lock().unwrap().as_ref() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            ctx.request_repaint();
-                        }
                     }),
                     ..Default::default()
                 }
@@ -358,14 +375,21 @@ mod linux_tray {
         }
     }
 
-    pub struct TrayHandle(ksni::blocking::Handle<OneHundoLinuxTray>);
+    pub struct TrayHandle {
+        handle: ksni::blocking::Handle<OneHundoLinuxTray>,
+        shown: Arc<AtomicBool>,
+    }
 
     impl TrayHandle {
         pub fn update(&self, model: &TrayModel) {
             let next = model.clone();
-            let _ = self.0.update(move |tray| {
+            let _ = self.handle.update(move |tray| {
                 tray.model = next;
             });
+        }
+
+        pub fn is_shown(&self) -> bool {
+            self.shown.load(Ordering::SeqCst) && !self.handle.is_closed()
         }
     }
 
@@ -374,15 +398,19 @@ mod linux_tray {
         tx: Sender<TrayCommand>,
         ctx_holder: Arc<Mutex<Option<egui::Context>>>,
     ) -> Option<TrayHandle> {
+        let shown = Arc::new(AtomicBool::new(true));
         let tray = OneHundoLinuxTray {
             model,
             tx,
             ctx_holder,
+            shown: Arc::clone(&shown),
         };
-        match tray.spawn() {
-            Ok(handle) => Some(TrayHandle(handle)),
+        // A missing tray is reported to `watcher_offline` instead of failing here: at login the
+        // app may well start before the panel.
+        match tray.assume_sni_available(true).spawn() {
+            Ok(handle) => Some(TrayHandle { handle, shown }),
             Err(err) => {
-                eprintln!("[onehundo-tray] StatusNotifierItem tray unavailable: {}", err);
+                crate::log_line!("[onehundo-tray] StatusNotifierItem tray unavailable: {}", err);
                 None
             }
         }
@@ -397,6 +425,10 @@ mod fallback_tray {
 
     impl TrayHandle {
         pub fn update(&self, _model: &TrayModel) {}
+
+        pub fn is_shown(&self) -> bool {
+            false
+        }
     }
 
     pub fn spawn_platform_tray(
@@ -462,18 +494,26 @@ mod tests {
     #[test]
     fn window_close_hides_to_tray_until_quit_is_requested() {
         let mut model = TrayModel::new(false, true, false, true);
-        assert!(model.window_visible);
-        // Clicking window X hides window instead of quitting tracking
-        assert!(!model.handle_window_close_requested());
+        assert_eq!(model.handle_window_close_requested(true), CloseAction::HideToTray);
         assert!(!model.window_visible);
         assert!(!model.quit_requested);
 
-        // Clicking Open OneHundo brings window back
+        // "Open OneHundo" brings the window back, and it can be closed again.
         model.handle_open_requested();
         assert!(model.window_visible);
+        assert_eq!(model.handle_window_close_requested(true), CloseAction::HideToTray);
 
-        // Selecting Quit from tray authorizes true exit
+        // Quit from the tray really exits.
+        model.handle_open_requested();
         model.handle_quit_requested();
-        assert!(model.handle_window_close_requested());
+        assert_eq!(model.handle_window_close_requested(true), CloseAction::Exit);
+    }
+
+    #[test]
+    fn window_close_exits_when_no_tray_could_bring_it_back() {
+        let mut model = TrayModel::new(false, true, false, true);
+        assert_eq!(model.handle_window_close_requested(false), CloseAction::Exit);
+        assert!(model.quit_requested);
+        assert!(!model.window_visible);
     }
 }

@@ -6,10 +6,57 @@ use onehundo_client::diagnostics::server::start_health_http_server;
 use onehundo_client::storage::state::{list_stats, list_trophies};
 use onehundo_client::sync::http::http_request;
 use std::fs;
+use std::net::TcpListener;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// An output stream whose reader is already gone, like the pipe of a launcher that was closed.
+fn dead_output() -> Stdio {
+    let (ours, reader) = UnixStream::pair().expect("socket pair");
+    drop(reader);
+    Stdio::from(OwnedFd::from(ours))
+}
+
+#[test]
+fn test_notification_survives_output_nobody_reads() {
+    let dir = common::temp_test_dir("notify_dead_output");
+    let runtime_dir = dir.join("xdg");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    let health_addr = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_onehundod"));
+    common::isolated_daemon_env(&mut cmd, &dir)
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .arg("--config-dir")
+        .arg(dir.join("cfg"))
+        .arg("--data-dir")
+        .arg(dir.join("data"))
+        .args(["--health-addr", &health_addr.to_string(), "--retroarch-addr", "none", "--no-notify"])
+        .stdout(dead_output())
+        .stderr(dead_output());
+    let mut daemon = common::DaemonGuard::new(cmd.spawn().expect("spawn onehundod"));
+    let base = format!("http://{}", health_addr);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while http_request("GET", &format!("{}/health", base), None, None, None).is_err() {
+        assert!(Instant::now() < deadline, "daemon never answered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for _ in 0..2 {
+        let resp = http_request("POST", &format!("{}/notify-test", base), None, Some("{}"), None)
+            .expect("the test notification must be answered");
+        assert_eq!(resp.status, 200, "{}", resp.body);
+    }
+    http_request("POST", &format!("{}/shutdown", base), None, Some("{}"), None).expect("shutdown");
+    let status = daemon.wait_timeout_or_kill(Duration::from_secs(10));
+    assert!(status.is_some_and(|s| s.success()), "unclean exit: {status:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn notify_test_http_and_cli_are_non_destructive() {

@@ -3,8 +3,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
 const TROPHY_UNLOCK_PNG: &[u8] = include_bytes!("../desktop/assets/trophy_unlock.png");
 const TROPHY_ACTIVE_PNG: &[u8] = include_bytes!("../desktop/assets/trophy_active.png");
@@ -113,6 +117,41 @@ impl SessionNotificationTracker {
     pub fn active_count(&self) -> usize {
         self.active_keys.len()
     }
+}
+
+/// How long a caller waits for the desktop's notification service. The service may first have to be
+/// started by D-Bus, and D-Bus itself sets no limit. Shorter than the 10 s the desktop app waits
+/// for a separate daemon's answer (`sync/http.rs`).
+const DISPATCH_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn spawn_guarded(
+    send: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Receiver<Result<(), String>> {
+    let (tx, rx) = mpsc::channel();
+    let failed = tx.clone();
+    let spawned = thread::Builder::new()
+        .name("onehundo-notify".to_string())
+        .spawn(move || {
+            let result = catch_unwind(AssertUnwindSafe(send))
+                .unwrap_or_else(|_| Err("The notification could not be sent.".to_string()));
+            if let Err(err) = &result {
+                crate::log_line!("[onehundo-notify-error] {}", err);
+            }
+            let _ = tx.send(result);
+        });
+    if let Err(e) = spawned {
+        crate::log_line!("[onehundo-notify-error] no thread for the notification: {}", e);
+        let _ = failed.send(Err(format!("The notification could not be sent ({}).", e)));
+    }
+    rx
+}
+
+fn await_dispatch(rx: &Receiver<Result<(), String>>, timeout: Duration) -> Result<(), String> {
+    rx.recv_timeout(timeout).unwrap_or_else(|_| {
+        let err = "The desktop's notification service did not answer.".to_string();
+        crate::log_line!("[onehundo-notify-error] {}", err);
+        Err(err)
+    })
 }
 
 pub struct NotificationManager {
@@ -412,34 +451,24 @@ impl NotificationManager {
         }
     }
 
+    /// Sends the toast on its own thread. Every failure, a panic in the D-Bus stack included, is
+    /// logged there and handed to the receiver; none reaches the caller's thread.
+    fn spawn_dispatch(ev: &NotificationEvent) -> Receiver<Result<(), String>> {
+        let kind = ev.kind.clone();
+        let app_name = ev.app_name.as_deref().unwrap_or("OneHundo").to_string();
+        let title = ev.title.clone();
+        let body = ev.body.clone();
+        spawn_guarded(move || Self::dispatch_os_notification(&kind, &app_name, &title, &body))
+    }
+
     fn push_and_dispatch(&self, ev: NotificationEvent) {
-        eprintln!("[onehundo-notify] {}: {}", ev.title, ev.body);
-        if self.os_toasts_enabled {
-            let kind = ev.kind.clone();
-            let app_name = ev.app_name.as_deref().unwrap_or("OneHundo").to_string();
-            let title = ev.title.clone();
-            let body = ev.body.clone();
-            std::thread::spawn(move || {
-                if let Err(err) = Self::dispatch_os_notification(&kind, &app_name, &title, &body) {
-                    eprintln!("[onehundo-notify-error] {}", err);
-                }
-            });
-        }
-        self.record_history(ev);
+        let _ = self.push_and_dispatch_async_report(ev);
     }
 
     fn push_and_dispatch_async_report(&self, ev: NotificationEvent) -> NotificationDispatchReport {
-        eprintln!("[onehundo-notify] {}: {}", ev.title, ev.body);
+        crate::log_line!("[onehundo-notify] {}: {}", ev.title, ev.body);
         if self.os_toasts_enabled {
-            let kind = ev.kind.clone();
-            let app_name = ev.app_name.as_deref().unwrap_or("OneHundo").to_string();
-            let title = ev.title.clone();
-            let body = ev.body.clone();
-            std::thread::spawn(move || {
-                if let Err(err) = Self::dispatch_os_notification(&kind, &app_name, &title, &body) {
-                    eprintln!("[onehundo-notify-error] {}", err);
-                }
-            });
+            drop(Self::spawn_dispatch(&ev));
         }
         self.record_history(ev.clone());
         NotificationDispatchReport {
@@ -450,16 +479,13 @@ impl NotificationManager {
         }
     }
 
+    /// Waits for the outcome, but never longer than `DISPATCH_TIMEOUT`.
     fn push_and_dispatch_sync(&self, ev: NotificationEvent) -> NotificationDispatchReport {
-        eprintln!("[onehundo-notify] {}: {}", ev.title, ev.body);
+        crate::log_line!("[onehundo-notify] {}: {}", ev.title, ev.body);
         let (dispatched, error) = if self.os_toasts_enabled {
-            let app_name = ev.app_name.as_deref().unwrap_or("OneHundo");
-            match Self::dispatch_os_notification(&ev.kind, app_name, &ev.title, &ev.body) {
+            match await_dispatch(&Self::spawn_dispatch(&ev), DISPATCH_TIMEOUT) {
                 Ok(()) => (true, None),
-                Err(err) => {
-                    eprintln!("[onehundo-notify-error] {}", err);
-                    (false, Some(err))
-                }
+                Err(err) => (false, Some(err)),
             }
         } else {
             (false, None)
@@ -558,6 +584,35 @@ mod tests {
         assert_eq!(report.event.title, "OneHundo active");
         assert_eq!(report.event.body, "Tracking Bloodborne");
         assert_eq!(mgr.recent().len(), 1);
+    }
+
+    #[test]
+    fn a_panic_while_sending_becomes_an_error() {
+        let rx = spawn_guarded(|| panic!("D-Bus runtime could not start"));
+        assert!(await_dispatch(&rx, Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn a_failure_while_sending_is_reported_as_is() {
+        let rx = spawn_guarded(|| Err("no notification service".to_string()));
+        assert_eq!(
+            await_dispatch(&rx, Duration::from_secs(5)),
+            Err("no notification service".to_string())
+        );
+    }
+
+    #[test]
+    fn a_service_that_never_answers_does_not_hold_the_caller() {
+        let (release, held) = mpsc::channel::<()>();
+        let rx = spawn_guarded(move || {
+            let _ = held.recv();
+            Ok(())
+        });
+        let err = await_dispatch(&rx, Duration::from_millis(50)).unwrap_err();
+        assert!(err.contains("did not answer"), "{err}");
+        // The late answer goes nowhere and breaks nothing.
+        drop(rx);
+        drop(release);
     }
 
     #[test]

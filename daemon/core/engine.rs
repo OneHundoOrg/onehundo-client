@@ -213,11 +213,10 @@ impl DaemonEngine {
 
         if let Some(key) = clean_key {
             let mut creds = self.credentials.lock().unwrap();
-            if creds.api_key.as_deref() != Some(key.as_str()) {
-                creds.device_id = None;
-                creds.device_token = None;
+            if creds.set_api_key(key) {
+                // Another key may be another account: never show the previous one's name for it.
+                *self.account_username.lock().unwrap() = None;
             }
-            creds.api_key = Some(key);
             save_credentials(&self.config.config_dir, &creds)?;
         }
         if clean_user.is_some() {

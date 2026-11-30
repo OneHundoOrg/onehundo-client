@@ -270,6 +270,19 @@ impl Credentials {
             .filter(|s| !s.is_empty())
             .or_else(|| self.api_key.as_deref().filter(|s| !s.is_empty()))
     }
+
+    /// Sets the API key. Another key may be another account, and the device token outranks the key
+    /// (`active_bearer`), so a changed key drops the device registered under the old one. Returns
+    /// whether the key changed; the caller then forgets the account name too.
+    pub fn set_api_key(&mut self, key: String) -> bool {
+        let changed = self.api_key.as_deref() != Some(key.as_str());
+        if changed {
+            self.device_id = None;
+            self.device_token = None;
+        }
+        self.api_key = Some(key);
+        changed
+    }
 }
 
 /// Redact bearer tokens or API keys from error messages before logging/diagnostics.
@@ -360,6 +373,25 @@ pub fn save_credentials(config_dir: &Path, creds: &Credentials) -> Result<(), St
         .map_err(|e| format!("failed to write credentials '{}': {}", path.display(), e))
 }
 
+/// Stores an API key in `config_dir` for the next daemon start, dropping what belonged to the
+/// previous key: its device token and account name. A running daemon keeps its credentials in
+/// memory, so the caller must hold the instance lock.
+pub fn replace_api_key(config_dir: &Path, key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("API key must not be empty".to_string());
+    }
+    let mut creds = load_credentials(config_dir);
+    // The name first: if that fails, the key is still the one it belongs to.
+    if creds.set_api_key(key.to_string()) && config_dir.join("config.json").exists() {
+        let mut cfg = load_or_init_config(config_dir)?;
+        if cfg.account_username.take().is_some() {
+            save_config(config_dir, &cfg)?;
+        }
+    }
+    save_credentials(config_dir, &creds)
+}
+
 /// Writes a secret (API key, device token) so it is never readable by others, even briefly: the
 /// bytes go to a sibling temp file created `0600` from the start, which then atomically replaces
 /// `path`. A pre-existing world-readable file is replaced, not rewritten in place.
@@ -389,4 +421,27 @@ pub fn write_secret_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_api_key_drops_the_previous_accounts_device() {
+        let mut creds = Credentials {
+            api_key: Some("oh_live_first".to_string()),
+            device_id: Some("device-1".to_string()),
+            device_token: Some("token-1".to_string()),
+        };
+
+        // The same key keeps its device.
+        assert!(!creds.set_api_key("oh_live_first".to_string()));
+        assert_eq!(creds.active_bearer(), Some("token-1"));
+
+        assert!(creds.set_api_key("oh_live_second".to_string()));
+        assert_eq!(creds.device_id, None);
+        assert_eq!(creds.device_token, None);
+        assert_eq!(creds.active_bearer(), Some("oh_live_second"));
+    }
 }

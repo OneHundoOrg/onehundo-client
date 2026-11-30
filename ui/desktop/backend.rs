@@ -2,7 +2,9 @@ use crate::core::autostart::{
     default_autostart_file_path, is_autostart_enabled, preferred_launch_executable,
     set_autostart_enabled,
 };
-use crate::core::config::{desktop_default_config, save_credentials, Credentials};
+use crate::core::config::{
+    desktop_default_config, load_or_init_config, save_config, save_credentials, Credentials,
+};
 use crate::core::engine::DaemonEngine;
 use crate::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
 use crate::core::runner::{start_daemon_runtime, DaemonRuntimeHandles};
@@ -178,12 +180,23 @@ impl DesktopBackend {
         }
     }
 
-    pub fn send_test_notification(&self) -> Result<String, String> {
-        match &self.kind {
-            BackendKind::Embedded { engine, .. } => {
+    /// The test notification as a job for a worker thread: sending waits on the desktop's
+    /// notification service, so the window's thread must not do it. The job holds the engine but
+    /// not the instance lock, so one still running never keeps a restarted app from taking it.
+    pub fn test_notification_job(&self) -> impl FnOnce() -> Result<String, String> + Send + 'static {
+        enum Target {
+            Engine(Arc<DaemonEngine>),
+            Daemon(String),
+        }
+        let target = match &self.kind {
+            BackendKind::Embedded { engine, .. } => Target::Engine(Arc::clone(engine)),
+            BackendKind::Attached { base_url, .. } => Target::Daemon(base_url.clone()),
+        };
+        move || match target {
+            Target::Engine(engine) => {
                 let report = engine.trigger_test_notification(None, None, None, None);
                 if let Some(err) = report.error {
-                    Err(err)
+                    Err(format!("Test notification failed: {}", err))
                 } else if report.dispatched {
                     Ok(format!(
                         "Sent test notification: {} — {}",
@@ -193,7 +206,7 @@ impl DesktopBackend {
                     Ok("Preview notification logged (OS toasts disabled)".to_string())
                 }
             }
-            BackendKind::Attached { base_url, .. } => {
+            Target::Daemon(base_url) => {
                 let resp = http_request(
                     "POST",
                     &format!("{}/notify-test", base_url),
@@ -202,11 +215,19 @@ impl DesktopBackend {
                     None,
                 )?;
                 if resp.status >= 300 {
-                    return Err(format!("Test notification failed ({}): {}", resp.status, resp.body));
+                    let reason = serde_json::from_str::<serde_json::Value>(&resp.body)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| format!("HTTP {}", resp.status));
+                    return Err(format!("Test notification failed: {}", reason));
                 }
                 Ok("Test notification sent".to_string())
             }
         }
+    }
+
+    pub fn send_test_notification(&self) -> Result<String, String> {
+        self.test_notification_job()()
     }
 
     pub fn add_game_folder(
@@ -335,7 +356,11 @@ impl DesktopBackend {
                     device_id: None,
                     device_token: None,
                 };
-                save_credentials(config_dir, &creds)
+                save_credentials(config_dir, &creds)?;
+                // The name goes with the key, or the account would show without one.
+                let mut cfg = load_or_init_config(config_dir)?;
+                cfg.account_username = username;
+                save_config(config_dir, &cfg)
             }
         }
     }

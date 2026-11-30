@@ -8,7 +8,7 @@ use onehundo_client::evaluation::semantic_events::SemanticEventPayload;
 use onehundo_client::packs::matcher::MatchQuery;
 use onehundo_client::sync::http::http_request;
 use onehundo_client::ui::desktop::backend::DesktopBackend;
-use onehundo_client::ui::desktop::tray::{TrayModel, TrayStatus, TrayVisualState};
+use onehundo_client::ui::desktop::tray::{CloseAction, TrayModel, TrayStatus, TrayVisualState};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -201,7 +201,7 @@ fn desktop_backend_tray_autostart_auth_and_loopback_http() {
     );
     assert_eq!(tray.status, TrayStatus::SignInNeeded);
     assert_eq!(tray.visual_state(), TrayVisualState::SignInNeeded);
-    assert!(!tray.handle_window_close_requested()); // minimizes to tray
+    assert_eq!(tray.handle_window_close_requested(true), CloseAction::HideToTray);
     assert!(!tray.window_visible);
     tray.handle_open_requested();
     assert!(tray.window_visible);
@@ -354,10 +354,53 @@ fn desktop_backend_tray_autostart_auth_and_loopback_http() {
     assert!(!backend.fetch_snapshot().unwrap().account_signed_in);
 
     tray.handle_quit_requested();
-    assert!(tray.handle_window_close_requested());
+    assert_eq!(tray.handle_window_close_requested(true), CloseAction::Exit);
 
     shutdown.store(true, Ordering::SeqCst);
     let _ = handle.join();
     backend.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn account_name_follows_the_key_it_came_with() {
+    let dir = common::temp_test_dir("account_name");
+    let cfg = || DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        socket_path: dir.join("onehundo.sock"),
+        packs_dirs: Vec::new(),
+        notifications_enabled: false,
+        platform_url: None,
+        ..Default::default()
+    };
+    let engine = DaemonEngine::initialize(cfg()).expect("init engine");
+    let name = |engine: &DaemonEngine| engine.account_status().1;
+    let save = |key: &str, user: Option<&str>| {
+        engine
+            .set_account_credentials(Some(key.to_string()), user.map(str::to_string), false)
+            .expect("save account");
+    };
+
+    save("oh_live_first", Some("@playerone"));
+    assert_eq!(name(&engine).as_deref(), Some("playerone"));
+
+    // The same key again, without a name, is still the same account.
+    save("oh_live_first", None);
+    assert_eq!(name(&engine).as_deref(), Some("playerone"));
+
+    // Another key without a name may be anyone's: the old name must not stand for it.
+    save("oh_live_second", None);
+    assert_eq!(name(&engine), None);
+    assert!(engine.account_status().0, "still signed in");
+
+    // Signing in again fills the missing name in, and it survives a restart.
+    save("oh_live_third", Some("playertwo"));
+    assert_eq!(name(&engine).as_deref(), Some("playertwo"));
+    drop(engine);
+    let reopened = DaemonEngine::initialize(cfg()).expect("reopen engine");
+    assert_eq!(name(&reopened).as_deref(), Some("playertwo"));
+
+    drop(reopened);
     let _ = fs::remove_dir_all(&dir);
 }

@@ -9,13 +9,13 @@ use crate::ui::desktop::theme::{
     SURFACE, SURFACE_2, WARNING,
 };
 use crate::ui::desktop::tray::{
-    spawn_platform_tray, TrayCommand, TrayHandle, TrayModel,
+    spawn_platform_tray, CloseAction, TrayCommand, TrayHandle, TrayModel, TrayOutcome,
 };
 use crate::ui::desktop::updater::{Activity, UpdateSettings, UpdateStatus, Updater, DOWNLOADS_URL};
 use eframe::egui::{self, Align, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,6 +27,11 @@ enum Tab {
     Account,
 }
 
+/// How long the app stays in the tray without a tray icon before it shows its window instead. Long
+/// enough for a panel that starts after us at login, or restarts.
+const NO_TRAY_GRACE: Duration = Duration::from_secs(15);
+
+/// The app's state. It outlives its window (`OneHundoWindow`), which comes and goes.
 pub struct OneHundoApp {
     backend: Option<Arc<DesktopBackend>>,
     snapshot: Option<GameHealthSnapshot>,
@@ -54,23 +59,21 @@ pub struct OneHundoApp {
     manual_api_key: String,
     launch_at_login: bool,
 
+    test_notification_rx: Option<Receiver<Result<String, String>>>,
+
     // In-app updates
     updater: Updater,
     update_thread: Option<JoinHandle<()>>,
-    restart: Arc<AtomicBool>,
+    restart: bool,
     dismissed_update: Option<String>,
 }
 
 impl OneHundoApp {
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
         backend: DesktopBackend,
         updater: Updater,
-        restart: Arc<AtomicBool>,
         start_minimized: bool,
     ) -> Self {
-        apply_grid_theme(&cc.egui_ctx);
-
         let backend = Arc::new(backend);
         let snapshot = backend.fetch_snapshot().ok();
         let paused = snapshot.as_ref().map(|s| s.tracking_paused).unwrap_or(false);
@@ -84,7 +87,7 @@ impl OneHundoApp {
         let (tray_tx, tray_rx) = mpsc::channel();
         let mut tray_model = TrayModel::new(paused, signed_in, launch_at_login, !start_minimized);
         tray_model.sync_state(paused, signed_in, launch_at_login, active_label, active_detail);
-        let tray_ctx_holder = Arc::new(Mutex::new(Some(cc.egui_ctx.clone())));
+        let tray_ctx_holder = Arc::new(Mutex::new(None));
         let tray_handle = spawn_platform_tray(
             tray_model.clone(),
             tray_tx,
@@ -130,9 +133,7 @@ impl OneHundoApp {
                                 );
                                 tracked.update_label = update_label;
                                 bg_handle.update(&tracked);
-                                if let Some(ctx) = bg_ctx.lock().unwrap().as_ref() {
-                                    ctx.request_repaint();
-                                }
+                                wake_window(&bg_ctx);
                             }
                         }
                     }
@@ -141,10 +142,11 @@ impl OneHundoApp {
         });
 
         let update_thread = {
-            let (updater, stop, ctx) = (updater.clone(), Arc::clone(&tray_stop), cc.egui_ctx.clone());
+            let (updater, stop) = (updater.clone(), Arc::clone(&tray_stop));
+            let ctx = Arc::clone(&tray_ctx_holder);
             std::thread::Builder::new()
                 .name("onehundo-updates".to_string())
-                .spawn(move || updater.run_automatic(&stop, || ctx.request_repaint()))
+                .spawn(move || updater.run_automatic(&stop, || wake_window(&ctx)))
                 .ok()
         };
 
@@ -168,9 +170,10 @@ impl OneHundoApp {
             show_manual_key: false,
             manual_api_key: String::new(),
             launch_at_login,
+            test_notification_rx: None,
             updater,
             update_thread,
-            restart,
+            restart: false,
             dismissed_update: None,
         }
     }
@@ -199,9 +202,9 @@ impl OneHundoApp {
         }
     }
 
-    /// Closes as Quit does; `launch_desktop_gui` starts the new version once this one is gone.
+    /// Closes as Quit does; `launch_desktop_gui` starts the new version once this one is shut down.
     fn restart_to_update(&mut self, ctx: &egui::Context) {
-        self.restart.store(true, Ordering::SeqCst);
+        self.restart = true;
         self.tray_model.handle_quit_requested();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -379,41 +382,133 @@ impl OneHundoApp {
         }
     }
 
-    fn process_tray_and_async(&mut self, ctx: &egui::Context) {
-        *self.tray_ctx_holder.lock().unwrap() = Some(ctx.clone());
+    fn tray_shown(&self) -> bool {
+        self.tray_handle.as_ref().is_some_and(|tray| tray.is_shown())
+    }
 
-        while let Ok(cmd) = self.tray_rx.try_recv() {
-            match cmd {
-                TrayCommand::OpenWindow | TrayCommand::OpenUpdates => {
-                    if cmd == TrayCommand::OpenUpdates {
-                        self.tab = Tab::Account;
-                    }
-                    self.tray_model.handle_open_requested();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    /// Carries out the tray commands that mean the same with and without a window, and returns
+    /// what else was asked for.
+    fn handle_tray_command(&mut self, cmd: TrayCommand) -> Option<TrayOutcome> {
+        match cmd {
+            TrayCommand::OpenWindow | TrayCommand::OpenUpdates => {
+                if cmd == TrayCommand::OpenUpdates {
+                    self.tab = Tab::Account;
                 }
-                TrayCommand::TogglePause => {
-                    self.toggle_pause();
-                }
-                TrayCommand::ToggleLaunchAtLogin => {
-                    self.toggle_launch_at_login(None);
-                }
-                TrayCommand::Quit => {
-                    self.tray_model.handle_quit_requested();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                self.tray_model.handle_open_requested();
+                Some(TrayOutcome::OpenWindow)
+            }
+            TrayCommand::TogglePause => {
+                self.toggle_pause();
+                None
+            }
+            TrayCommand::ToggleLaunchAtLogin => {
+                self.toggle_launch_at_login(None);
+                None
+            }
+            TrayCommand::Quit => {
+                self.tray_model.handle_quit_requested();
+                Some(TrayOutcome::Quit)
             }
         }
+    }
 
-        // Intercept close button unless user selected Quit in tray or menu
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.tray_model.handle_window_close_requested()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            if let Some(ref handle) = self.tray_handle {
-                handle.update(&self.tray_model);
+    /// Waits, with no window open, until the player opens it again or quits. If there is no tray
+    /// to do either from, the window opens by itself.
+    pub fn wait_in_tray(&mut self) -> TrayOutcome {
+        let mut tray_missing_since: Option<Instant> = None;
+        loop {
+            match self.tray_rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(cmd) => {
+                    if let Some(outcome) = self.handle_tray_command(cmd) {
+                        return outcome;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                // The tray could not be started, or ended.
+                Err(RecvTimeoutError::Disconnected) => return TrayOutcome::OpenWindow,
+            }
+            self.poll_async();
+            if self.tray_shown() {
+                tray_missing_since = None;
+            } else if tray_missing_since.get_or_insert_with(Instant::now).elapsed() >= NO_TRAY_GRACE {
+                self.tray_model.handle_open_requested();
+                return TrayOutcome::OpenWindow;
+            }
+        }
+    }
+
+    /// The window is gone; decides whether the app stays in the tray.
+    pub fn window_closed(&mut self) -> CloseAction {
+        *self.tray_ctx_holder.lock().unwrap() = None;
+        let action = self.tray_model.handle_window_close_requested(self.tray_shown());
+        if let Some(ref handle) = self.tray_handle {
+            handle.update(&self.tray_model);
+        }
+        action
+    }
+
+    pub fn restart_requested(&self) -> bool {
+        self.restart
+    }
+
+    /// Stops the background threads and the embedded daemon, and drops the daemon's lock.
+    pub fn shutdown(&mut self) {
+        self.tray_stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.tray_thread.take() {
+            let _ = t.join();
+        }
+        // Not joined: a check or download in progress would hold up quitting for its whole timeout.
+        drop(self.update_thread.take());
+        if let Some(backend) = self.backend.take() {
+            backend.shutdown();
+        }
+    }
+
+    fn start_test_notification(&mut self) {
+        let Some(job) = self.backend.as_ref().map(|b| b.test_notification_job()) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx = Arc::clone(&self.tray_ctx_holder);
+        let spawned = std::thread::Builder::new()
+            .name("onehundo-test-notify".to_string())
+            .spawn(move || {
+                let _ = tx.send(job());
+                wake_window(&ctx);
+            });
+        match spawned {
+            Ok(_) => self.test_notification_rx = Some(rx),
+            Err(e) => self.set_banner(format!("Test notification failed: {}", e), true),
+        }
+    }
+
+    fn begin_sign_in(&mut self) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        let url = backend.platform_url(self.snapshot.as_ref());
+        match start_browser_auth(&url, backend.device_name()) {
+            Ok(pending) => self.pending_auth = Some(pending),
+            Err(err) => self.set_banner(err, true),
+        }
+    }
+
+    /// Collects the results of work done off this thread; runs with and without a window.
+    fn poll_async(&mut self) {
+        if let Some(ref rx) = self.test_notification_rx {
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err("Test notification failed.".to_string()))
+                }
+            };
+            if let Some(result) = result {
+                self.test_notification_rx = None;
+                match result {
+                    Ok(msg) => self.set_banner(msg, false),
+                    Err(err) => self.set_banner(err, true),
+                }
             }
         }
 
@@ -476,6 +571,64 @@ impl OneHundoApp {
                 self.banner = None;
             }
         }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context) {
+        while let Ok(cmd) = self.tray_rx.try_recv() {
+            match self.handle_tray_command(cmd) {
+                Some(TrayOutcome::OpenWindow) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                Some(TrayOutcome::Quit) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                None => {}
+            }
+        }
+        self.poll_async();
+
+        if self.last_refresh.elapsed() >= Duration::from_secs(2) {
+            self.refresh_snapshot();
+        }
+        ctx.request_repaint_after(Duration::from_secs(2));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("onehundo_top_bar")
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                self.render_header(ui);
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(Margin::same(24)),
+            )
+            .show(ui, |ui| {
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    self.render_banner(ui);
+                    self.render_update_notice(ui);
+                    if let Some(ref err) = self.snapshot_error {
+                        egui::Frame::new()
+                            .fill(SURFACE_2)
+                            .stroke(Stroke::new(1.0, ERROR))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(err).size(13.0).color(INK));
+                            });
+                        ui.add_space(12.0);
+                    }
+
+                    match self.tab {
+                        Tab::Status => self.render_status_tab(ui),
+                        Tab::Library => self.render_library_tab(ui),
+                        Tab::Account => self.render_account_tab(ui),
+                    }
+                });
+            });
     }
 
     fn render_header(&mut self, ui: &mut egui::Ui) {
@@ -818,14 +971,11 @@ impl OneHundoApp {
         grid_card(ui, None, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if secondary_button(ui, "Send test notification").clicked() {
-                    if let Some(ref backend) = self.backend {
-                        match backend.send_test_notification() {
-                            Ok(msg) => self.set_banner(msg, false),
-                            Err(err) => self.set_banner(err, true),
-                        }
+                ui.add_enabled_ui(self.test_notification_rx.is_none(), |ui| {
+                    if secondary_button(ui, "Send test notification").clicked() {
+                        self.start_test_notification();
                     }
-                }
+                });
                 let pause_label = if paused {
                     "Resume tracking"
                 } else {
@@ -1187,13 +1337,13 @@ impl OneHundoApp {
                     self.pending_auth = None;
                 }
             } else if signed_in {
+                let handle = username.as_deref().and_then(account_handle);
+                if handle.is_some() {
+                    muted_label(ui, "Signed in as");
+                }
                 ui.horizontal(|ui| {
-                    let display_name = username
-                        .as_deref()
-                        .map(|u| format!("@{}", u))
-                        .unwrap_or_else(|| "Connected account".to_string());
                     ui.label(
-                        RichText::new(display_name)
+                        RichText::new(handle.as_deref().unwrap_or("Account name unknown"))
                             .font(display_font(20.0))
                             .color(INK),
                     );
@@ -1210,6 +1360,13 @@ impl OneHundoApp {
                     );
                 });
                 ui.add_space(6.0);
+                if handle.is_none() {
+                    // An API key added by hand, or a sign-in from before names were stored.
+                    muted_label(
+                        ui,
+                        "This sign-in has no account name with it. Sign in again to show it.",
+                    );
+                }
                 if let Some(err) = last_sync_err {
                     ui.label(RichText::new(err).size(12.5).color(WARNING));
                     ui.add_space(6.0);
@@ -1221,6 +1378,9 @@ impl OneHundoApp {
                 }
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
+                    if handle.is_none() && secondary_button(ui, "Sign in again").clicked() {
+                        self.begin_sign_in();
+                    }
                     if secondary_button(ui, "Sync now").clicked() {
                         if let Some(ref backend) = self.backend {
                             match backend.sync_now() {
@@ -1252,16 +1412,7 @@ impl OneHundoApp {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if primary_button(ui, "Sign in with OneHundo.org").clicked() {
-                        if let Some(ref backend) = self.backend {
-                            let url = backend.platform_url(snap.as_ref());
-                            let dev = backend.device_name().to_string();
-                            match start_browser_auth(&url, &dev) {
-                                Ok(pending) => {
-                                    self.pending_auth = Some(pending);
-                                }
-                                Err(err) => self.set_banner(err, true),
-                            }
-                        }
+                        self.begin_sign_in();
                     }
                     let toggle_lbl = if self.show_manual_key {
                         "Hide API key"
@@ -1410,6 +1561,19 @@ fn update_line(status: &UpdateStatus) -> String {
     }
 }
 
+/// The account's handle as shown: "@name", or nothing when no name is known.
+fn account_handle(username: &str) -> Option<String> {
+    let name = username.trim().trim_start_matches('@');
+    (!name.is_empty()).then(|| format!("@{}", name))
+}
+
+/// Repaints the window, if one is open.
+fn wake_window(ctx_holder: &Mutex<Option<egui::Context>>) {
+    if let Some(ctx) = ctx_holder.lock().unwrap().as_ref() {
+        ctx.request_repaint();
+    }
+}
+
 fn header_menu_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -1455,62 +1619,40 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-impl eframe::App for OneHundoApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.process_tray_and_async(ctx);
+/// The window: a view of the app for as long as it is open.
+pub struct OneHundoWindow<'a> {
+    app: &'a mut OneHundoApp,
+}
 
-        if self.last_refresh.elapsed() >= Duration::from_secs(2) {
-            self.refresh_snapshot();
-        }
-        ctx.request_repaint_after(Duration::from_secs(2));
+impl<'a> OneHundoWindow<'a> {
+    pub fn open(app: &'a mut OneHundoApp, cc: &eframe::CreationContext<'_>) -> Self {
+        apply_grid_theme(&cc.egui_ctx);
+        *app.tray_ctx_holder.lock().unwrap() = Some(cc.egui_ctx.clone());
+        app.tray_model.handle_open_requested();
+        Self { app }
+    }
+}
+
+impl eframe::App for OneHundoWindow<'_> {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.app.logic(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("onehundo_top_bar")
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                self.render_header(ui);
-            });
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(PAPER)
-                    .inner_margin(Margin::same(24)),
-            )
-            .show(ui, |ui| {
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    self.render_banner(ui);
-                    self.render_update_notice(ui);
-                    if let Some(ref err) = self.snapshot_error {
-                        egui::Frame::new()
-                            .fill(SURFACE_2)
-                            .stroke(Stroke::new(1.0, ERROR))
-                            .inner_margin(Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(err).size(13.0).color(INK));
-                            });
-                        ui.add_space(12.0);
-                    }
-
-                    match self.tab {
-                        Tab::Status => self.render_status_tab(ui),
-                        Tab::Library => self.render_library_tab(ui),
-                        Tab::Account => self.render_account_tab(ui),
-                    }
-                });
-            });
+        self.app.ui(ui);
     }
+}
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.tray_stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.tray_thread.take() {
-            let _ = t.join();
-        }
-        // Not joined: a check or download in progress would hold up quitting for its whole timeout.
-        drop(self.update_thread.take());
-        if let Some(backend) = self.backend.take() {
-            backend.shutdown();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_handle_names_the_account_or_nothing() {
+        assert_eq!(account_handle("playerone").as_deref(), Some("@playerone"));
+        assert_eq!(account_handle(" @playerone ").as_deref(), Some("@playerone"));
+        for unknown in ["", "  ", "@"] {
+            assert_eq!(account_handle(unknown), None, "{unknown:?}");
         }
     }
 }

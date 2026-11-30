@@ -33,11 +33,11 @@ fn install_signal_handlers() {
 fn install_signal_handlers() {}
 
 fn print_version() {
-    println!("onehundod v{}", env!("CARGO_PKG_VERSION"));
+    crate::out_line!("onehundod v{}", env!("CARGO_PKG_VERSION"));
 }
 
 fn print_help() {
-    println!(
+    crate::out_line!(
         "onehundod v{} - OneHundo Local Daemon\n\n\
          OPTIONS:\n\
          \t--socket <path>           Unix socket path (default: $XDG_RUNTIME_DIR/onehundo.sock or /tmp/onehundo.sock)\n\
@@ -147,7 +147,7 @@ pub fn run(args: &[String]) {
                 match ProgressionMode::from_str_strict(args[i].trim()) {
                     Some(m) => initial_mode = Some(m),
                     None => {
-                        eprintln!(
+                        crate::log_line!(
                             "Invalid --mode '{}' (expected STANDARD, ENCORE, or SPECTATOR)",
                             args[i]
                         );
@@ -181,7 +181,7 @@ pub fn run(args: &[String]) {
                 cfg.notifications_enabled = false;
             }
             other => {
-                eprintln!("Unknown argument: {}", other);
+                crate::log_line!("Unknown argument: {}", other);
                 std::process::exit(2);
             }
         }
@@ -193,7 +193,7 @@ pub fn run(args: &[String]) {
         Ok(lock) => lock,
         Err(LockAcquireError::AlreadyRunning { path, pid }) => {
             let pid_note = pid.map(|p| format!(" (pid {})", p)).unwrap_or_default();
-            eprintln!(
+            crate::log_line!(
                 "[onehundod] Another onehundod instance is already running{} (lockfile: {}); exiting cleanly.",
                 pid_note,
                 path.display()
@@ -201,7 +201,7 @@ pub fn run(args: &[String]) {
             std::process::exit(0);
         }
         Err(LockAcquireError::Io(err)) => {
-            eprintln!("[onehundod] Failed to acquire instance lockfile: {}", err);
+            crate::log_line!("[onehundod] Failed to acquire instance lockfile: {}", err);
             std::process::exit(1);
         }
     };
@@ -209,29 +209,29 @@ pub fn run(args: &[String]) {
     let engine = match DaemonEngine::initialize(cfg) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!("[onehundod] Failed to initialize daemon: {}", err);
+            crate::log_line!("[onehundod] Failed to initialize daemon: {}", err);
             std::process::exit(1);
         }
     };
 
     if let Some(mode) = initial_mode {
         let _ = engine.set_progression_mode(None, mode);
-        println!("[onehundod] Initial progression mode set to {}", mode.as_str());
+        crate::out_line!("[onehundod] Initial progression mode set to {}", mode.as_str());
     }
 
     if let Some(key) = api_key_arg {
         let mut creds = engine.credentials.lock().unwrap();
         creds.api_key = Some(key);
         if let Err(e) = save_credentials(&engine.config.config_dir, &creds) {
-            eprintln!("[onehundod] Failed saving credentials: {}", e);
+            crate::log_line!("[onehundod] Failed saving credentials: {}", e);
             std::process::exit(1);
         }
     }
 
     for p in extra_packs {
         match engine.load_pack_path(&p) {
-            Ok(id) => println!("[onehundod] Loaded pack '{}' from {}", id, p.display()),
-            Err(e) => eprintln!("[onehundod] Failed loading pack '{}': {}", p.display(), e),
+            Ok(id) => crate::out_line!("[onehundod] Loaded pack '{}' from {}", id, p.display()),
+            Err(e) => crate::log_line!("[onehundod] Failed loading pack '{}': {}", p.display(), e),
         }
     }
 
@@ -245,17 +245,17 @@ pub fn run(args: &[String]) {
     ) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("[onehundod] Startup error: {}", e);
+            crate::log_line!("[onehundod] Startup error: {}", e);
             std::process::exit(1);
         }
     };
 
-    println!(
+    crate::out_line!(
         "[onehundod] IPC listening on {}",
         engine.config.socket_path.display()
     );
     if let Some(addr) = runtime.health_addr {
-        println!("[onehundod] Game Health UI & API listening on http://{}", addr);
+        crate::out_line!("[onehundod] Game Health UI & API listening on http://{}", addr);
     }
 
     while !shutdown.load(Ordering::Relaxed) {
@@ -268,5 +268,5 @@ pub fn run(args: &[String]) {
     }
 
     runtime.shutdown_and_join();
-    println!("[onehundod] Shutdown complete.");
+    crate::out_line!("[onehundod] Shutdown complete.");
 }

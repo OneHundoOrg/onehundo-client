@@ -62,7 +62,7 @@ pub fn start_daemon_runtime(
                 Some(addr)
             }
             Err(e) => {
-                eprintln!("[onehundod] Warning: Game Health server disabled ({})", e);
+                crate::log_line!("[onehundod] Warning: Game Health server disabled ({})", e);
                 None
             }
         }
@@ -80,7 +80,7 @@ pub fn start_daemon_runtime(
         handles.push(thread::spawn(move || {
             let initial = eng.poll_watched_observation_dirs();
             if initial.imported > 0 || !initial.errors.is_empty() {
-                eprintln!(
+                crate::log_line!(
                     "[onehundod-watch] initial scan: {} imported, {} deduplicated, {} errors",
                     initial.imported,
                     initial.deduplicated,
@@ -98,7 +98,7 @@ pub fn start_daemon_runtime(
                 }
                 let res = eng.poll_watched_observation_dirs_with_debounce(debounce_ms);
                 if res.imported > 0 || !res.errors.is_empty() {
-                    eprintln!(
+                    crate::log_line!(
                         "[onehundod-watch] imported={}, deduplicated={}, errors={:?}",
                         res.imported, res.deduplicated, res.errors
                     );
@@ -145,7 +145,7 @@ pub fn start_daemon_runtime(
         let interval_ms = engine.config.sync_interval_ms.max(250);
         handles.push(thread::spawn(move || {
             if let Err(e) = eng.sync_if_pending() {
-                eprintln!("[onehundod-sync] initial sync check failed: {}", e);
+                crate::log_line!("[onehundod-sync] initial sync check failed: {}", e);
             }
             while !sd.load(Ordering::Relaxed)
                 && !ext.as_ref().map(|e| e.load(Ordering::Relaxed)).unwrap_or(false)
@@ -157,7 +157,7 @@ pub fn start_daemon_runtime(
                     break;
                 }
                 if let Err(e) = eng.sync_if_pending() {
-                    eprintln!("[onehundod-sync] background sync error: {}", e);
+                    crate::log_line!("[onehundod-sync] background sync error: {}", e);
                 }
             }
         }));

@@ -182,7 +182,7 @@ fn handle_ipc_client(
                 continue;
             }
             Err(e) => {
-                eprintln!("[onehundod-ipc] closing client on frame error: {}", e);
+                crate::log_line!("[onehundod-ipc] closing client on frame error: {}", e);
                 break;
             }
         };
@@ -294,7 +294,7 @@ fn handle_ipc_client(
                                 }));
                             }
                             Err(e) => {
-                                eprintln!("[onehundod-ipc] SHM open failed: {}", e);
+                                crate::log_line!("[onehundod-ipc] SHM open failed: {}", e);
                             }
                         }
                     }
@@ -338,12 +338,12 @@ fn handle_ipc_client(
                                 );
                             }
                             Err(e) => {
-                                eprintln!("[onehundod-ipc] Plane B commit failed: {}", e);
+                                crate::log_line!("[onehundod-ipc] Plane B commit failed: {}", e);
                             }
                         }
                     }
                     Err(e) => {
-                        eprintln!("[onehundod-ipc] malformed EVENT_PUBLISH JSON: {}", e);
+                        crate::log_line!("[onehundod-ipc] malformed EVENT_PUBLISH JSON: {}", e);
                     }
                 }
             }
@@ -363,7 +363,7 @@ fn handle_ipc_client(
                 break;
             }
             other => {
-                eprintln!("[onehundod-ipc] ignoring unknown wire msg_type 0x{:04x}", other);
+                crate::log_line!("[onehundod-ipc] ignoring unknown wire msg_type 0x{:04x}", other);
             }
         }
     }

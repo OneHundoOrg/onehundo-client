@@ -1,9 +1,9 @@
 use onehundo_client::core::config::{
-    default_config_dir, default_data_dir, default_socket_path, load_credentials,
-    load_or_init_config, save_config, save_credentials, DaemonConfig, WatchedObservationDir,
+    default_config_dir, default_data_dir, default_socket_path, load_or_init_config,
+    replace_api_key, save_config, DaemonConfig, WatchedObservationDir,
 };
 use onehundo_client::core::engine::DaemonEngine;
-use onehundo_client::core::lockfile::{default_lock_path, InstanceLock};
+use onehundo_client::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
 use onehundo_client::core::types::{ProgressionMode, TrustTier, VerificationState};
 use onehundo_client::observation::external_importers::{
     import_observation_path_with_options, parse_observation_path_with_options, ImportOptions,
@@ -960,7 +960,7 @@ fn main() {
     }
     if args.len() < 2 {
         if let Err(err) = launch_desktop_gui(false) {
-            eprintln!("[onehundo] {}", err);
+            onehundo_client::log_line!("[onehundo] {}", err);
             std::process::exit(1);
         }
         return;
@@ -969,13 +969,13 @@ fn main() {
     match args[1].as_str() {
         "--gui" => {
             if let Err(err) = launch_desktop_gui(false) {
-                eprintln!("[onehundo] {}", err);
+                onehundo_client::log_line!("[onehundo] {}", err);
                 std::process::exit(1);
             }
         }
         "--minimized" => {
             if let Err(err) = launch_desktop_gui(true) {
-                eprintln!("[onehundo] {}", err);
+                onehundo_client::log_line!("[onehundo] {}", err);
                 std::process::exit(1);
             }
         }
@@ -1144,9 +1144,23 @@ fn main() {
                 }
             };
             let cfg_dir = default_config_dir();
-            let mut creds = load_credentials(&cfg_dir);
-            creds.api_key = Some(key);
-            if let Err(e) = save_credentials(&cfg_dir, &creds) {
+            // Held while saving: a running daemon never rereads the file, so it would go on
+            // syncing with the previous account's device token.
+            let _lock = match InstanceLock::acquire(&default_lock_path(&default_socket_path())) {
+                Ok(lock) => lock,
+                Err(LockAcquireError::AlreadyRunning { .. }) => {
+                    eprintln!(
+                        "OneHundo is running, so the API key was not changed. Stop it first \
+                         (onehundo-desktop stop), then run this again."
+                    );
+                    std::process::exit(1);
+                }
+                Err(LockAcquireError::Io(e)) => {
+                    eprintln!("Failed saving API key: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            if let Err(e) = replace_api_key(&cfg_dir, &key) {
                 eprintln!("Failed saving API key: {}", e);
                 std::process::exit(1);
             }

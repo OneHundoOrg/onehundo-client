@@ -3,10 +3,14 @@
 // - the IPC Unix socket is owner-only (0600) regardless of umask,
 // - credentials (API key, device token) are written 0600 from the start and atomically.
 
+mod common;
+
 use onehundo_client::core::config::{
-    load_credentials, save_credentials, write_secret_file, Credentials, DaemonConfig,
+    load_credentials, load_or_init_config, save_config, save_credentials, write_secret_file,
+    Credentials, DaemonConfig,
 };
 use onehundo_client::core::engine::DaemonEngine;
+use onehundo_client::core::lockfile::InstanceLock;
 use onehundo_client::diagnostics::server::{local_request_allowed, start_health_http_server};
 use onehundo_client::ipc::unix_socket::start_unix_ipc_server;
 use std::fs;
@@ -202,5 +206,65 @@ fn credentials_are_written_0600_and_replace_a_world_readable_file() {
     let other = dir.join("token");
     write_secret_file(&other, b"secret").unwrap();
     assert_eq!(fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o600);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn set_api_key_never_leaves_the_previous_accounts_device_token() {
+    let dir = common::temp_test_dir("set_api_key");
+    let cfg_dir = dir.join("home/.config/onehundo");
+    let runtime_dir = dir.join("run");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    let first = Credentials {
+        api_key: Some("oh_live_first".to_string()),
+        device_id: Some("device-1".to_string()),
+        device_token: Some("token-1".to_string()),
+    };
+    let mut cfg = load_or_init_config(&cfg_dir).unwrap();
+    cfg.account_username = Some("playerone".to_string());
+    save_config(&cfg_dir, &cfg).unwrap();
+    save_credentials(&cfg_dir, &first).unwrap();
+
+    let set_key = |key: &str| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_onehundo-desktop"));
+        common::isolated_daemon_env(&mut cmd, &dir)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env_remove("ONEHUNDO_SOCKET")
+            .env_remove("ONEHUNDO_LOCK_FILE")
+            .env_remove("ONEHUNDO_CONFIG_DIR")
+            .env_remove("ONEHUNDO_API_KEY")
+            .args(["set-api-key", key])
+            .output()
+            .expect("run set-api-key")
+    };
+    let token = || load_credentials(&cfg_dir).device_token;
+    let name = || load_or_init_config(&cfg_dir).unwrap().account_username;
+
+    // A running daemon would go on with its own copy: refused, nothing changed.
+    let lock = InstanceLock::acquire(&runtime_dir.join("onehundod.lock")).expect("hold the instance lock");
+    let out = set_key("oh_live_second");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("OneHundo is running"));
+    assert_eq!(load_credentials(&cfg_dir).api_key.as_deref(), Some("oh_live_first"));
+    assert_eq!(token().as_deref(), Some("token-1"));
+    assert_eq!(name().as_deref(), Some("playerone"));
+    drop(lock);
+
+    // The same key is the same account: its device and name stay.
+    assert!(set_key("oh_live_first").status.success());
+    assert_eq!(token().as_deref(), Some("token-1"));
+    assert_eq!(name().as_deref(), Some("playerone"));
+
+    // Another key takes neither the old device token nor the old name with it.
+    let out = set_key("oh_live_second");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("oh_live_second"));
+    let creds = load_credentials(&cfg_dir);
+    assert_eq!(creds.active_bearer(), Some("oh_live_second"));
+    assert_eq!((creds.device_id, creds.device_token), (None, None));
+    assert_eq!(name(), None);
+    let mode = fs::metadata(cfg_dir.join("credentials.json")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
     let _ = fs::remove_dir_all(&dir);
 }
