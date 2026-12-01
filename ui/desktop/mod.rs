@@ -4,6 +4,7 @@ pub mod backend;
 pub mod release_signature;
 pub mod theme;
 pub mod tray;
+pub mod trust_view;
 pub mod updater;
 
 use app::{OneHundoApp, OneHundoWindow};

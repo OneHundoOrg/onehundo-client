@@ -11,6 +11,7 @@ use crate::ui::desktop::theme::{
 use crate::ui::desktop::tray::{
     spawn_platform_tray, CloseAction, TrayCommand, TrayHandle, TrayModel, TrayOutcome,
 };
+use crate::ui::desktop::trust_view::UnlockTrust;
 use crate::ui::desktop::updater::{Activity, UpdateSettings, UpdateStatus, Updater, DOWNLOADS_URL};
 use eframe::egui::{self, Align, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use std::path::PathBuf;
@@ -79,14 +80,14 @@ impl OneHundoApp {
         let paused = snapshot.as_ref().map(|s| s.tracking_paused).unwrap_or(false);
         let signed_in = snapshot.as_ref().map(|s| s.account_signed_in).unwrap_or(false);
         let launch_at_login = backend.is_launch_at_login();
-        let (active_label, active_detail) = snapshot
+        let (active_label, active_detail, active_trust) = snapshot
             .as_ref()
             .map(Self::extract_active_tray_info)
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, None));
 
         let (tray_tx, tray_rx) = mpsc::channel();
         let mut tray_model = TrayModel::new(paused, signed_in, launch_at_login, !start_minimized);
-        tray_model.sync_state(paused, signed_in, launch_at_login, active_label, active_detail);
+        tray_model.sync_state(paused, signed_in, launch_at_login, active_label, active_detail, active_trust);
         let tray_ctx_holder = Arc::new(Mutex::new(None));
         let tray_handle = spawn_platform_tray(
             tray_model.clone(),
@@ -114,7 +115,7 @@ impl OneHundoApp {
                             }
                         }
                         if let Ok(snap) = bg_backend.fetch_snapshot() {
-                            let (label, detail) = Self::extract_active_tray_info(&snap);
+                            let (label, detail, trust) = Self::extract_active_tray_info(&snap);
                             let launch = bg_backend.is_launch_at_login();
                             let update_label = Self::tray_update_label(&bg_updater);
                             let changed = tracked.update_label != update_label
@@ -122,7 +123,8 @@ impl OneHundoApp {
                                 || tracked.signed_in != snap.account_signed_in
                                 || tracked.launch_at_login != launch
                                 || tracked.active_game_label != label
-                                || tracked.active_tracking_detail != detail;
+                                || tracked.active_tracking_detail != detail
+                                || tracked.active_trust != trust;
                             if changed {
                                 tracked.sync_state(
                                     snap.tracking_paused,
@@ -130,6 +132,7 @@ impl OneHundoApp {
                                     launch,
                                     label,
                                     detail,
+                                    trust,
                                 );
                                 tracked.update_label = update_label;
                                 bg_handle.update(&tracked);
@@ -219,20 +222,23 @@ impl OneHundoApp {
         ));
     }
 
-    fn extract_active_tray_info(snap: &GameHealthSnapshot) -> (Option<String>, Option<String>) {
+    /// Title, detail and unlock trust of the game the tray shows.
+    pub fn extract_active_tray_info(snap: &GameHealthSnapshot) -> (Option<String>, Option<String>, Option<UnlockTrust>) {
         if snap.tracking_paused {
-            return (None, None);
+            return (None, None, None);
         }
         if let Some(target) = snap.active_trackings.first() {
             return (
                 Some(target.game_title.clone()),
                 Some(format!("{} · {}", target.source, target.detail)),
+                Some(UnlockTrust::for_game(snap, &target.canonical_game_id)),
             );
         }
         if let Some(game) = Self::active_game_from_snapshot(snap) {
-            return (Some(game.title), Some(game.edition_or_pack));
+            let trust = UnlockTrust::for_game(snap, &game.canonical_game_id);
+            return (Some(game.title), Some(game.edition_or_pack), Some(trust));
         }
-        (None, None)
+        (None, None, None)
     }
 
     fn refresh_snapshot(&mut self) {
@@ -241,7 +247,7 @@ impl OneHundoApp {
         };
         match backend.fetch_snapshot() {
             Ok(snap) => {
-                let (active_label, active_detail) = Self::extract_active_tray_info(&snap);
+                let (active_label, active_detail, active_trust) = Self::extract_active_tray_info(&snap);
                 self.tray_model.update_label = Self::tray_update_label(&self.updater);
                 self.tray_model.sync_state(
                     snap.tracking_paused,
@@ -249,6 +255,7 @@ impl OneHundoApp {
                     self.launch_at_login,
                     active_label,
                     active_detail,
+                    active_trust,
                 );
                 if let Some(ref handle) = self.tray_handle {
                     handle.update(&self.tray_model);
@@ -818,14 +825,21 @@ impl OneHundoApp {
                 ui.add_space(6.0);
                 ui.label(RichText::new(err).size(12.5).color(ERROR));
             }
-            // An onehundod running on its own (a service) is not this AppImage's to replace.
-            let daemon = self.snapshot.as_ref().map(|s| s.daemon_version.clone());
+            // A newer onehundod, or one that could not be replaced at start (`core::takeover`).
+            let daemon = self
+                .snapshot
+                .as_ref()
+                .map(|s| s.client_version.clone().unwrap_or_default());
             let separate = self.backend.as_ref().is_some_and(|b| !b.is_embedded());
             if let Some(daemon) = daemon.filter(|d| separate && d != self.updater.current_version()) {
                 ui.add_space(6.0);
                 muted_label(
                     ui,
-                    &format!("onehundod {} runs separately and is not updated here.", daemon),
+                    &if daemon.is_empty() {
+                        "An older onehundod runs separately and is not updated here.".to_string()
+                    } else {
+                        format!("onehundod {} runs separately and is not updated here.", daemon)
+                    },
                 );
             }
 
@@ -925,6 +939,9 @@ impl OneHundoApp {
                 ui.label(RichText::new(&game.title).font(display_font(24.0)).color(INK));
                 ui.add_space(12.0);
 
+                if let Some(ref s) = snap {
+                    trust_lines(ui, &UnlockTrust::for_game(s, &game.canonical_game_id));
+                }
                 ui.add_space(14.0);
 
                 ui.horizontal(|ui| {
@@ -1268,6 +1285,14 @@ impl OneHundoApp {
                                         .size(12.0)
                                         .color(INK_2),
                                 );
+                                if g.active {
+                                    let trust = UnlockTrust::for_game(s, &g.canonical_game_id);
+                                    ui.label(
+                                        RichText::new(trust.label())
+                                            .size(12.0)
+                                            .color(trust_color(&trust)),
+                                    );
+                                }
                             });
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
@@ -1655,6 +1680,26 @@ fn header_window_button(ui: &mut egui::Ui, label: &str, size: f32) -> egui::Resp
         if response.hovered() { INK } else { INK_2 },
     );
     response
+}
+
+/// Ink only: a trusted session is no "success" color, and tape colors are never text.
+fn trust_color(trust: &UnlockTrust) -> egui::Color32 {
+    if trust.is_trusted() {
+        INK
+    } else {
+        INK_2
+    }
+}
+
+fn trust_lines(ui: &mut egui::Ui, trust: &UnlockTrust) {
+    ui.label(
+        RichText::new(trust.label())
+            .font(semibold_font(13.0))
+            .color(trust_color(trust)),
+    );
+    if let UnlockTrust::Trusted { pack } = trust {
+        muted_label(ui, pack);
+    }
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {

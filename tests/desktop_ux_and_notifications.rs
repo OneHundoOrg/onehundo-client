@@ -239,6 +239,7 @@ fn desktop_backend_tray_autostart_auth_and_loopback_http() {
         false,
         None,
         None,
+        None,
     );
     assert_eq!(tray.status, TrayStatus::TrackingActive);
     assert_eq!(tray.visual_state(), TrayVisualState::Idle);
@@ -249,6 +250,7 @@ fn desktop_backend_tray_autostart_auth_and_loopback_http() {
         false,
         Some("Bloodborne".to_string()),
         Some("Live game hook · bbport session".to_string()),
+        None,
     );
     assert_eq!(tray.visual_state(), TrayVisualState::ActiveGame);
     assert!(tray.tooltip_summary().contains("Bloodborne"));
@@ -261,6 +263,7 @@ fn desktop_backend_tray_autostart_auth_and_loopback_http() {
         false,
         Some("Bloodborne".to_string()),
         Some("Live game hook · bbport session".to_string()),
+        None,
     );
     assert_eq!(tray.visual_state(), TrayVisualState::Paused);
 

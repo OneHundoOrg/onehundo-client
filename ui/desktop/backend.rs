@@ -7,8 +7,9 @@ use crate::core::config::{
     NotificationSettings,
 };
 use crate::core::engine::DaemonEngine;
-use crate::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
+use crate::core::lockfile::{default_lock_path, InstanceLock};
 use crate::core::runner::{start_daemon_runtime, DaemonRuntimeHandles};
+use crate::core::takeover::{acquire_or_replace, Takeover};
 use crate::core::types::ProgressionMode;
 use crate::diagnostics::GameHealthSnapshot;
 use crate::packs::bundled::refresh_data_packs;
@@ -47,8 +48,10 @@ impl DesktopBackend {
         let lock_path = default_lock_path(&cfg.socket_path);
         let autostart_path = default_autostart_file_path();
 
-        match InstanceLock::acquire(&lock_path) {
-            Ok(lock) => {
+        let base_url = format!("http://{}", cfg.health_bind_addr);
+
+        match acquire_or_replace(&lock_path, &base_url, env!("CARGO_PKG_VERSION"))? {
+            Takeover::Acquired(lock) => {
                 refresh_data_packs(&bundled_packs_dirs(), &cfg.data_dir.join("packs"));
                 let engine = DaemonEngine::initialize(cfg)?;
                 let shutdown = Arc::new(AtomicBool::new(false));
@@ -62,10 +65,9 @@ impl DesktopBackend {
                     autostart_path,
                 })
             }
-            Err(LockAcquireError::AlreadyRunning { .. }) => {
+            Takeover::Attach => {
                 // The daemon that is running reads them when it next starts.
                 refresh_data_packs(&bundled_packs_dirs(), &cfg.data_dir.join("packs"));
-                let base_url = format!("http://{}", cfg.health_bind_addr);
                 Ok(Self {
                     kind: BackendKind::Attached {
                         base_url,
@@ -75,7 +77,6 @@ impl DesktopBackend {
                     autostart_path,
                 })
             }
-            Err(LockAcquireError::Io(e)) => Err(e),
         }
     }
 

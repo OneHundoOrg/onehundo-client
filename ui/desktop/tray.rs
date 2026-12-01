@@ -1,6 +1,7 @@
 use crate::ui::desktop::theme::{
     TRAY_ICON_IDLE_PNG, TRAY_ICON_PAUSED_PNG, TRAY_ICON_SIGNIN_PNG, TRAY_ICON_TRACKING_PNG,
 };
+use crate::ui::desktop::trust_view::UnlockTrust;
 use eframe::egui;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -79,6 +80,8 @@ pub struct TrayModel {
     pub quit_requested: bool,
     pub active_game_label: Option<String>,
     pub active_tracking_detail: Option<String>,
+    /// What the tracked game's unlocks count as.
+    pub active_trust: Option<UnlockTrust>,
     /// Set only while an update needs the player: "Update to 0.1.4…" or "Restart to update…".
     pub update_label: Option<String>,
 }
@@ -94,6 +97,7 @@ impl TrayModel {
             quit_requested: false,
             active_game_label: None,
             active_tracking_detail: None,
+            active_trust: None,
             update_label: None,
         }
     }
@@ -119,9 +123,11 @@ impl TrayModel {
         launch_at_login: bool,
         active_game_label: Option<String>,
         active_tracking_detail: Option<String>,
+        active_trust: Option<UnlockTrust>,
     ) {
         self.sync_flags(paused, signed_in, launch_at_login, active_game_label);
         self.active_tracking_detail = active_tracking_detail;
+        self.active_trust = active_trust;
     }
 
     pub fn visual_state(&self) -> TrayVisualState {
@@ -194,7 +200,10 @@ impl TrayModel {
 
     pub fn menu_status_label(&self) -> String {
         match (self.visual_state(), &self.active_game_label) {
-            (TrayVisualState::ActiveGame, Some(game)) => format!("● Tracking: {}", game),
+            (TrayVisualState::ActiveGame, Some(game)) => match &self.active_trust {
+                Some(trust) => format!("● Tracking: {} ({})", game, trust.tray_label()),
+                None => format!("● Tracking: {}", game),
+            },
             (TrayVisualState::Paused, _) => "⏸ Tracking paused".to_string(),
             (TrayVisualState::SignInNeeded, _) => {
                 "○ Standing by (local mode · sign in to sync)".to_string()
@@ -474,19 +483,20 @@ mod tests {
             false,
             Some("Ocarina of Time".to_string()),
             Some("Running process detected · longshot (PID 4242)".to_string()),
+            Some(UnlockTrust::SelfReported { reason: "unsigned pack" }),
         );
         assert_eq!(model.visual_state(), TrayVisualState::ActiveGame);
         assert_eq!(model.tooltip_summary(), "OneHundo — Tracking Ocarina of Time");
         assert!(model.tooltip_detail().contains("longshot (PID 4242)"));
-        assert_eq!(model.menu_status_label(), "● Tracking: Ocarina of Time");
+        assert_eq!(model.menu_status_label(), "● Tracking: Ocarina of Time (self-reported)");
 
         // Signed in and idle returns to Idle visual state
-        model.sync_state(false, true, false, None, None);
+        model.sync_state(false, true, false, None, None, None);
         assert_eq!(model.visual_state(), TrayVisualState::Idle);
         assert_eq!(model.menu_status_label(), "○ Standing by — no game open");
 
         // Pausing overrides active game state
-        model.sync_state(true, true, false, Some("Ocarina of Time".to_string()), None);
+        model.sync_state(true, true, false, Some("Ocarina of Time".to_string()), None, None);
         assert_eq!(model.visual_state(), TrayVisualState::Paused);
         assert_eq!(model.tooltip_summary(), "OneHundo — Paused");
     }

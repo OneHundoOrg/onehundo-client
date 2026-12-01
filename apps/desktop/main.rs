@@ -4,6 +4,7 @@ use onehundo_client::core::config::{
 };
 use onehundo_client::core::engine::DaemonEngine;
 use onehundo_client::core::lockfile::{default_lock_path, InstanceLock, LockAcquireError};
+use onehundo_client::core::takeover::terminate_daemon;
 use onehundo_client::core::types::{ProgressionMode, TrustTier, VerificationState};
 use onehundo_client::observation::external_importers::{
     import_observation_path_with_options, parse_observation_path_with_options, ImportOptions,
@@ -1036,8 +1037,9 @@ fn main() {
                         .or_else(|| v["last_sync_error"].as_str())
                         .unwrap_or("none");
                     println!(
-                        "onehundod: running ({}, mode={}, socket={}, packs={}, sessions={}, queued={}, synced={}, observations={}, platform_configured={}, device_registered={}, last_sync_error={})",
+                        "onehundod: running ({}, version={}, mode={}, socket={}, packs={}, sessions={}, queued={}, synced={}, observations={}, platform_configured={}, device_registered={}, last_sync_error={})",
                         pid_str,
+                        v["client_version"].as_str().unwrap_or("unknown"),
                         mode,
                         sock.display(),
                         packs,
@@ -1085,22 +1087,21 @@ fn main() {
                 return;
             }
 
-            if !http_stopped {
-                #[cfg(unix)]
-                if let Some(Some(pid)) = lock_pid {
-                    const SIGTERM: i32 = 15;
-                    extern "C" {
-                        fn kill(pid: i32, sig: i32) -> i32;
-                    }
-                    let rc = unsafe { kill(pid as i32, SIGTERM) };
-                    if rc != 0 {
-                        eprintln!(
-                            "Failed signaling onehundod pid {}: {}",
-                            pid,
-                            std::io::Error::last_os_error()
-                        );
-                        std::process::exit(1);
-                    }
+            // The app's own daemon stops, but the app would keep the lock: it has to quit too.
+            let graceful = Instant::now() + Duration::from_secs(if http_stopped { 2 } else { 0 });
+            let holder = loop {
+                match InstanceLock::probe_running(&lock_path) {
+                    Some(pid) if Instant::now() >= graceful => break pid,
+                    Some(_) => thread::sleep(Duration::from_millis(50)),
+                    None => break None,
+                }
+            };
+            // A daemon stopped at another address is not the one holding this lock.
+            let this_lock = !http_stopped || base == DEFAULT_HEALTH_URL;
+            if let Some(pid) = holder.filter(|_| this_lock) {
+                if !terminate_daemon(pid) && InstanceLock::probe_running(&lock_path).is_some() {
+                    eprintln!("Failed signaling onehundod pid {}.", pid);
+                    std::process::exit(1);
                 }
             }
 

@@ -27,6 +27,15 @@ To pin the AppImage tool and runtime as CI does (`.github/workflows/release.yml`
 
 The 28 shipped packs are in [`packs/`](packs/). Integration source and examples are in [`integrations/`](integrations/); the implementation and test map is in the workspace [`PLAN.md`](../PLAN.md).
 
+## Running it
+
+On Linux the AppImage runs the daemon itself, so there is no service to install: start it, and turn on **Launch at login** in its tray menu. Starting a newer AppImage replaces an older daemon that still runs. If you installed `onehundod.service` from an earlier checkout, remove it:
+
+```bash
+systemctl --user disable --now onehundod.service
+rm ~/.config/systemd/user/onehundod.service && systemctl --user daemon-reload
+```
+
 ## Rules
 
 Follow workspace [`AGENTS.md`](../AGENTS.md) for shared engineering and security invariants and [`DESIGN.md`](../DESIGN.md) for product-facing copy and visual rules. Never commit ROMs, BIOSes, dumps, keys or game assets.

@@ -1939,6 +1939,7 @@ impl DaemonEngine {
 
         Ok(GameHealthSnapshot {
             daemon_version: crate::core::types::PROTOCOL_VERSION.to_string(),
+            client_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             uptime_seconds: self.started_at.elapsed().as_secs(),
             active_progression_mode,
             tracking_paused: self.is_tracking_paused(),

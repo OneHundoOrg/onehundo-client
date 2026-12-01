@@ -124,6 +124,13 @@ impl InstanceLock {
                 )));
             }
 
+            // The previous holder removes the file as it lets go. Locking the one it removed would
+            // leave the path free for another daemon, so start over on the file now there.
+            if !is_file_at(&file, lock_path) {
+                drop(file);
+                return Self::acquire(lock_path);
+            }
+
             file.set_len(0).map_err(|e| {
                 LockAcquireError::Io(format!("failed truncating lockfile '{}': {}", lock_path.display(), e))
             })?;
@@ -171,6 +178,15 @@ impl InstanceLock {
                 _file: file,
             })
         }
+    }
+}
+
+#[cfg(unix)]
+fn is_file_at(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), fs::metadata(path)) {
+        (Ok(open), Ok(there)) => (open.dev(), open.ino()) == (there.dev(), there.ino()),
+        _ => false,
     }
 }
 

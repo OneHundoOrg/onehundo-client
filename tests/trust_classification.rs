@@ -4,6 +4,9 @@
 
 mod common;
 
+use onehundo_client::ui::desktop::app::OneHundoApp;
+use onehundo_client::ui::desktop::tray::TrayModel;
+use onehundo_client::ui::desktop::trust_view::UnlockTrust;
 use ed25519_dalek::{Signer, SigningKey};
 use onehundo_client::core::config::DaemonConfig;
 use onehundo_client::core::engine::DaemonEngine;
@@ -404,4 +407,97 @@ fn protocol_trust_cases_match_the_daemon_rule() {
         let got = derive_trust_classification(event_kind, evidence, verification, &provenance, clean);
         assert_eq!(got.as_str(), case["expected"]["daemon"].as_str().unwrap(), "{}", name);
     }
+}
+
+/// What the tray shows and the Status tab and Library lines for the test game.
+fn shown(engine: &DaemonEngine) -> (String, UnlockTrust) {
+    let snap = engine.health_snapshot().unwrap();
+    // Through JSON, as an attached app reads it.
+    let snap = serde_json::from_value(serde_json::to_value(&snap).unwrap()).unwrap();
+    let (label, detail, trust) = OneHundoApp::extract_active_tray_info(&snap);
+    let mut tray = TrayModel::new(false, true, false, false);
+    tray.sync_state(false, true, false, label, detail, trust.clone());
+    let trust = trust.expect("a game is tracked");
+    assert_eq!(trust, UnlockTrust::for_game(&snap, "test.trust"));
+    (tray.menu_status_label(), trust)
+}
+
+#[test]
+fn desktop_says_what_unlocks_count_as_before_the_first_one() {
+    let dir = common::temp_test_dir("trust_view");
+    let engine = engine_with_packs(&dir);
+    let sid = "dddddddd-dddd-4ddd-8ddd-dddddddddd01";
+
+    start_semantic(&engine, sid, "trusted-build", TrustTier::Local);
+    let (tray, trust) = shown(&engine);
+    assert_eq!(tray, "● Tracking: Trust Test (signed pack)");
+    assert_eq!(trust.label(), "Unlocks count as: OneHundo, signed pack");
+    assert_eq!(trust, UnlockTrust::Trusted { pack: format!("Pack 1.0.0 · {KEY_ID}") });
+    assert_eq!(engine.health_snapshot().unwrap().trusted_events_count, 0, "nothing unlocked yet");
+
+    let self_reported = |reason: &str| {
+        let (tray, trust) = shown(&engine);
+        assert_eq!(tray, "● Tracking: Trust Test (self-reported)");
+        assert!(!trust.is_trusted());
+        assert_eq!(trust.label(), format!("Unlocks count as: Self-reported ({reason})"));
+    };
+
+    engine.set_progression_mode(Some(sid), ProgressionMode::Spectator);
+    self_reported("spectator mode");
+    engine.set_progression_mode(Some(sid), ProgressionMode::Standard);
+    assert!(shown(&engine).1.is_trusted());
+
+    // A second, self-reported session of the same game: never claim more than both.
+    let other = "dddddddd-dddd-4ddd-8ddd-dddddddddd02";
+    start_semantic(&engine, other, "unsigned-build", TrustTier::Local);
+    self_reported("unsigned pack");
+    engine.end_session(other);
+    assert!(shown(&engine).1.is_trusted());
+
+    engine.apply_fair_play_violation(sid, FairPlayViolation::CheatToggle);
+    self_reported("fair-play violation");
+    engine.end_session(sid);
+
+    start_semantic(&engine, "dddddddd-dddd-4ddd-8ddd-dddddddddd03", "unknown-build", TrustTier::Local);
+    self_reported("pack signed with an unknown key");
+    engine.end_session("dddddddd-dddd-4ddd-8ddd-dddddddddd03");
+
+    engine.start_session(
+        "dddddddd-dddd-4ddd-8ddd-dddddddddd04".to_string(),
+        PRODUCER.to_string(),
+        "test.trust".to_string(),
+        MatchQuery { build_id: Some("no-such-build".to_string()), ..Default::default() },
+        IngestionPlane::SemanticEvent,
+        ProgressionMode::Standard,
+        TrustTier::Local,
+    );
+    self_reported("no pack matched");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_running_game_with_no_session_is_self_reported_whatever_its_pack() {
+    let dir = common::temp_test_dir("trust_view_no_session");
+    let engine = engine_with_packs(&dir);
+    let sid = "dddddddd-dddd-4ddd-8ddd-dddddddddd05";
+    start_semantic(&engine, sid, "trusted-build", TrustTier::Local);
+    let mut snap = engine.health_snapshot().unwrap();
+    assert!(UnlockTrust::for_game(&snap, "test.trust").is_trusted());
+
+    // Only the process was detected, as with a port built without its OneHundo hook.
+    snap.sessions.clear();
+    let reason = |snap: &_| UnlockTrust::for_game(snap, "test.trust").label();
+    assert_eq!(reason(&snap), "Unlocks count as: Self-reported (no live game connection)");
+    snap.active_trackings[0].pack_id = "test.trust.unsigned".into();
+    assert_eq!(reason(&snap), "Unlocks count as: Self-reported (unsigned pack)");
+    snap.active_trackings[0].pack_id = "steam".into();
+    assert_eq!(reason(&snap), "Unlocks count as: Self-reported (no pack matched)");
+    snap.active_progression_mode = ProgressionMode::Spectator;
+    assert_eq!(reason(&snap), "Unlocks count as: Self-reported (spectator mode)");
+
+    // The daemon's own word is never upgraded.
+    let mut snap = engine.health_snapshot().unwrap();
+    snap.sessions[0].trust_classification = TrustClassification::SelfReported;
+    assert_eq!(reason(&snap), "Unlocks count as: Self-reported (session not verified)");
+    let _ = fs::remove_dir_all(&dir);
 }

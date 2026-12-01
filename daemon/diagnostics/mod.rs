@@ -127,7 +127,11 @@ pub struct RecentTrophyItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GameHealthSnapshot {
+    /// The protocol version, whatever the release.
     pub daemon_version: String,
+    /// The release this daemon comes from; absent up to 0.1.5 (`core::takeover`).
+    #[serde(default)]
+    pub client_version: Option<String>,
     pub uptime_seconds: u64,
     #[serde(default = "default_progression_mode")]
     pub active_progression_mode: ProgressionMode,

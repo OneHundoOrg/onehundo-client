@@ -6,5 +6,6 @@ pub mod log;
 pub mod process_monitor;
 pub mod runner;
 pub mod session;
+pub mod takeover;
 pub mod trust;
 pub mod types;
