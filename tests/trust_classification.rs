@@ -157,7 +157,7 @@ fn live_plane_b_with_trusted_key_pack_is_trusted_and_others_self_reported() {
     unlock(&engine, local, 1, "ach_two");
 
     let rows = outbox(&engine);
-    let get = |sid: &str| rows.iter().find(|r| r.0 == sid).unwrap_or_else(|| panic!("no row for {}", sid));
+    let get = |sid: &str| rows.iter().find(|r| r.0 == sid).expect("the session has an outbox row");
     let t = get(trusted);
     assert_eq!(t.2, TrustClassification::Trusted);
     let prov = t.3.as_ref().unwrap();

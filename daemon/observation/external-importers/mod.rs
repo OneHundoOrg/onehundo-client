@@ -208,7 +208,7 @@ pub fn validate_observation_record(rec: &ObservationRecord) -> Result<(), String
         ));
     }
     if !is_valid_uuid(&rec.observation_id) {
-        return Err(format!("invalid observation_id UUID '{}'", rec.observation_id));
+        return Err("observation_id is not a valid UUID".into());
     }
     if !is_valid_canonical_id(&rec.canonical_game_id) {
         return Err(format!(
