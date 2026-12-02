@@ -617,6 +617,7 @@ impl OneHundoApp {
             .show(ui, |ui| {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     self.render_banner(ui);
+                    self.render_mode_notice(ui);
                     self.render_update_notice(ui);
                     if let Some(ref err) = self.snapshot_error {
                         egui::Frame::new()
@@ -1479,7 +1480,7 @@ impl OneHundoApp {
 
         ui.add_space(14.0);
 
-        // Launch at login & mode card
+        // Launch at login card
         grid_card(ui, None, |ui| {
             ui.set_width(ui.available_width());
             section_heading(ui, "Preferences");
@@ -1504,69 +1505,89 @@ impl OneHundoApp {
                     }
                 });
             });
-
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(12.0);
-
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Progression mode")
-                            .font(semibold_font(14.0))
-                            .color(INK),
-                    );
-                    let mode_desc = match active_mode {
-                        ProgressionMode::Standard => "Standard — Normal persistent unlocks.",
-                        ProgressionMode::Encore => {
-                            "Encore — Record replay runs while keeping first unlocks."
-                        }
-                        ProgressionMode::Spectator => {
-                            "Spectator — Notifications only; never alters progress."
-                        }
-                    };
-                    muted_label(ui, mode_desc);
-                });
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    for mode in [
-                        ProgressionMode::Spectator,
-                        ProgressionMode::Encore,
-                        ProgressionMode::Standard,
-                    ] {
-                        let label = match mode {
-                            ProgressionMode::Standard => "Standard",
-                            ProgressionMode::Encore => "Encore",
-                            ProgressionMode::Spectator => "Spectator",
-                        };
-                        let selected = active_mode == mode;
-                        let resp = if selected {
-                            primary_button(ui, label)
-                        } else {
-                            subtle_button(ui, label)
-                        };
-                        if resp.clicked() && !selected {
-                            if let Some(ref backend) = self.backend {
-                                match backend.set_progression_mode(mode) {
-                                    Ok(()) => {
-                                        self.set_banner(
-                                            format!("Switched to {} mode", label),
-                                            false,
-                                        );
-                                        self.refresh_snapshot();
-                                    }
-                                    Err(err) => self.set_banner(err, true),
-                                }
-                            }
-                        }
-                    }
-                });
-            });
         });
 
         ui.add_space(14.0);
         self.render_notifications_card(ui);
         ui.add_space(14.0);
         self.render_updates_card(ui);
+        ui.add_space(14.0);
+        self.render_advanced_card(ui, active_mode);
+    }
+
+    /// Encore and Spectator sit here, out of the way: Standard is the default and needs no choice.
+    fn render_advanced_card(&mut self, ui: &mut egui::Ui, active_mode: ProgressionMode) {
+        let mut chosen = active_mode;
+        grid_card(ui, None, |ui| {
+            ui.set_width(ui.available_width());
+            section_heading(ui, "Advanced");
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Progression mode")
+                        .font(semibold_font(14.0))
+                        .color(INK),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("progression_mode")
+                        .selected_text(mode_label(active_mode))
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                ProgressionMode::Standard,
+                                ProgressionMode::Encore,
+                                ProgressionMode::Spectator,
+                            ] {
+                                ui.selectable_value(&mut chosen, mode, mode_label(mode));
+                            }
+                        });
+                });
+            });
+            muted_label(ui, mode_help(active_mode));
+        });
+        if chosen != active_mode {
+            self.switch_mode(chosen);
+        }
+    }
+
+    fn switch_mode(&mut self, mode: ProgressionMode) {
+        let Some(ref backend) = self.backend else {
+            return;
+        };
+        match backend.set_progression_mode(mode) {
+            Ok(()) => {
+                self.set_banner(format!("Switched to {} mode", mode_label(mode)), false);
+                self.refresh_snapshot();
+            }
+            Err(err) => self.set_banner(err, true),
+        }
+    }
+
+    /// Shown above every tab while the daemon is not in Standard mode, so the switch is not forgotten.
+    fn render_mode_notice(&mut self, ui: &mut egui::Ui) {
+        let Some(mode) = self.snapshot.as_ref().map(|s| s.active_progression_mode) else {
+            return;
+        };
+        let Some(text) = mode_notice(mode) else {
+            return;
+        };
+        let mut back = false;
+        egui::Frame::new()
+            .fill(SURFACE_2)
+            .stroke(Stroke::new(1.0, WARNING))
+            .corner_radius(CornerRadius::ZERO)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text).size(13.0).color(INK));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        back = secondary_button(ui, "Back to Standard").clicked();
+                    });
+                });
+            });
+        ui.add_space(12.0);
+        if back {
+            self.switch_mode(ProgressionMode::Standard);
+        }
     }
 
     fn render_notifications_card(&mut self, ui: &mut egui::Ui) {
@@ -1620,6 +1641,39 @@ fn update_line(status: &UpdateStatus) -> String {
         (_, None, Some(v)) => format!("{} is installed and starts with the next launch.", v),
         (_, None, None) if status.checked => "Up to date.".to_string(),
         (_, None, None) => "Not checked yet.".to_string(),
+    }
+}
+
+fn mode_label(mode: ProgressionMode) -> &'static str {
+    match mode {
+        ProgressionMode::Standard => "Standard",
+        ProgressionMode::Encore => "Encore",
+        ProgressionMode::Spectator => "Spectator",
+    }
+}
+
+fn mode_help(mode: ProgressionMode) -> &'static str {
+    match mode {
+        ProgressionMode::Standard => "Standard: unlocks are saved to your progress.",
+        ProgressionMode::Encore => {
+            "Encore: replay runs are logged separately and first unlock times are kept."
+        }
+        ProgressionMode::Spectator => {
+            "Spectator: shows unlocks for testing packs and never changes your progress."
+        }
+    }
+}
+
+/// The warning line for a mode other than Standard; Standard shows none.
+fn mode_notice(mode: ProgressionMode) -> Option<&'static str> {
+    match mode {
+        ProgressionMode::Standard => None,
+        ProgressionMode::Encore => Some(
+            "Encore mode is on: unlocks are logged as replays and first unlock times stay as they are.",
+        ),
+        ProgressionMode::Spectator => {
+            Some("Spectator mode is on: nothing you unlock is saved to your progress.")
+        }
     }
 }
 
@@ -1747,5 +1801,14 @@ mod tests {
         for unknown in ["", "  ", "@"] {
             assert_eq!(account_handle(unknown), None, "{unknown:?}");
         }
+    }
+
+    #[test]
+    fn only_encore_and_spectator_show_a_mode_notice() {
+        assert_eq!(mode_notice(ProgressionMode::Standard), None);
+        let encore = mode_notice(ProgressionMode::Encore).unwrap();
+        assert!(encore.starts_with("Encore mode is on"), "{encore}");
+        let spectator = mode_notice(ProgressionMode::Spectator).unwrap();
+        assert!(spectator.starts_with("Spectator mode is on"), "{spectator}");
     }
 }
