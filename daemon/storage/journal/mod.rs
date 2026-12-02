@@ -226,8 +226,11 @@ fn migrate_event_journal_trust_columns(conn: &Connection) -> Result<(), String> 
     Ok(())
 }
 
-/// `trophy_state` rows from before platform decision 0061 have no earliest `TRUSTED` time; they
-/// stay `NULL` (self-reported) until a `TRUSTED` unlock of the achievement is recorded.
+/// `trophy_state` rows from before platform decision 0061 have no earliest `TRUSTED` time. One
+/// the journal already holds a `TRUSTED` unlock for (journaled by a release that kept no such
+/// time, whose sync response then went unread) takes the earliest of them, as
+/// `apply_platform_trusted_upgrade` would have; no notification. The rest stay `NULL`
+/// (self-reported) until a `TRUSTED` unlock of the achievement is recorded.
 fn migrate_trophy_state_trusted_column(conn: &Connection) -> Result<(), String> {
     let has: bool = conn
         .query_row(
@@ -241,6 +244,22 @@ fn migrate_trophy_state_trusted_column(conn: &Connection) -> Result<(), String> 
         conn.execute_batch("ALTER TABLE trophy_state ADD COLUMN trusted_unlocked_at TEXT;")
             .map_err(|e| format!("failed adding trusted_unlocked_at column: {}", e))?;
     }
+    conn.execute_batch(
+        "UPDATE trophy_state
+         SET trusted_unlocked_at = t.first_trusted, last_unlocked_at = t.first_trusted
+         FROM (
+             SELECT canonical_game_id, key, progression_mode, MIN(occurred_at) AS first_trusted
+             FROM event_journal
+             WHERE trust_classification = 'TRUSTED' AND event_kind = 'UNLOCK_REQUEST'
+               AND acceptance_status IS NOT 'REJECTED'
+             GROUP BY canonical_game_id, key, progression_mode
+         ) AS t
+         WHERE trophy_state.trusted_unlocked_at IS NULL
+           AND trophy_state.canonical_game_id = t.canonical_game_id
+           AND trophy_state.canonical_achievement_id = t.key
+           AND trophy_state.progression_mode = t.progression_mode;",
+    )
+    .map_err(|e| format!("failed backfilling trusted_unlocked_at: {}", e))?;
     Ok(())
 }
 

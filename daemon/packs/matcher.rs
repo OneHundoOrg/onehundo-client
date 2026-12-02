@@ -277,7 +277,10 @@ impl PackRegistry {
     /// 9. save_path_glob
     /// 100. canonical_game_id fallback
     ///
-    /// Exact region/OS/launcher matches receive tie-breaker priority over wildcard matchers.
+    /// Exact region/OS/launcher matches receive tie-breaker priority over wildcard matchers. Between
+    /// equal matches a `VERIFIED_TRUSTED_KEY` pack wins (as in `supersedes` and platform decision
+    /// 0057), then the lower `pack_id`: a runtime that names only its game (bbport's HELLO carries
+    /// just `canonical_game_id`) gets the signed pack, not an unsigned one sharing that game.
     pub fn match_pack(&self, query: &MatchQuery) -> Option<(&LoadedPack, PackMatchResult)> {
         let mut best: Option<(u16, &LoadedPack, PackMatchResult)> = None;
 
@@ -406,8 +409,8 @@ impl PackRegistry {
                     if best
                         .as_ref()
                         .map(|(bs, bp, _)| {
-                            (score, pack.manifest.pack_id.as_str())
-                                < (*bs, bp.manifest.pack_id.as_str())
+                            (score, !is_trusted(pack), pack.manifest.pack_id.as_str())
+                                < (*bs, !is_trusted(bp), bp.manifest.pack_id.as_str())
                         })
                         .unwrap_or(true)
                     {
@@ -428,8 +431,8 @@ impl PackRegistry {
                     if best
                         .as_ref()
                         .map(|(bs, bp, _)| {
-                            (score, pack.manifest.pack_id.as_str())
-                                < (*bs, bp.manifest.pack_id.as_str())
+                            (score, !is_trusted(pack), pack.manifest.pack_id.as_str())
+                                < (*bs, !is_trusted(bp), bp.manifest.pack_id.as_str())
                         })
                         .unwrap_or(true)
                     {

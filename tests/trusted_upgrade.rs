@@ -306,3 +306,90 @@ fn platform_upgrade_is_recorded_and_celebrated_once_when_the_daemon_had_not() {
     assert!(again.trusted_upgrades.is_empty());
     assert_eq!(unlock_notifications(&engine), 2);
 }
+
+/// A journal written by a release before decision 0061 holds TRUSTED unlocks but no TRUSTED time
+/// on `trophy_state`, and their sync responses were already read. Opening it records the earliest
+/// non-rejected one per achievement and mode, and leaves self-reported-only rows alone.
+#[test]
+fn opening_an_older_journal_backfills_trusted_times_from_its_own_trusted_unlocks() {
+    use onehundo_client::storage::journal::open_and_init_db;
+    let dir = common::temp_test_dir("upgrade_backfill");
+    let db = dir.join("onehundo_state.db");
+    {
+        let conn = open_and_init_db(&db).unwrap();
+        for (ach, at) in [("ach_one", "2026-11-07T12:03:59Z"), ("ach_two", "2026-11-08T10:00:00Z")] {
+            conn.execute(
+                "INSERT INTO trophy_state (canonical_game_id, canonical_achievement_id, progression_mode,
+                     first_unlocked_at, last_unlocked_at, replay_count, trust_tier, evidence_class,
+                     verification_state, trusted_unlocked_at)
+                 VALUES (?1, ?2, 'STANDARD', ?3, ?3, 1, 'LOCAL', 'LOCALLY_OBSERVED', 'UNVERIFIED', NULL)",
+                rusqlite::params![GAME, ach, at],
+            )
+            .unwrap();
+        }
+        let mut seq = 0;
+        let mut journal = |ach: &str, at: &str, class: &str, mode: &str, acceptance: Option<&str>| {
+            seq += 1;
+            conn.execute(
+                "INSERT INTO event_journal (producer_id, session_id, sequence_number, idempotency_key,
+                     canonical_game_id, event_kind, key, occurred_at, progression_mode, trust_tier,
+                     evidence_class, verification_state, raw_payload, sync_state, acceptance_status,
+                     created_at, trust_classification)
+                 VALUES (?1, 's', ?2, ?3, ?4, 'UNLOCK_REQUEST', ?5, ?6, ?7, 'LOCAL',
+                     'DIRECT_INTEGRATION_EVENT', 'UNVERIFIED', '{}', 'SYNCED', ?8, 0, ?9)",
+                rusqlite::params![PRODUCER, seq, format!("k{}", seq), GAME, ach, at, mode, acceptance, class],
+            )
+            .unwrap();
+        };
+        journal("ach_one", "2026-12-02T00:00:00Z", "TRUSTED", "STANDARD", Some("REJECTED"));
+        journal("ach_one", "2026-12-02T00:15:25Z", "TRUSTED", "STANDARD", Some("ACCEPTED"));
+        journal("ach_one", "2026-12-02T00:05:24Z", "TRUSTED", "STANDARD", Some("ACCEPTED"));
+        journal("ach_one", "2026-12-01T00:00:00Z", "TRUSTED", "SPECTATOR", None);
+        journal("ach_two", "2026-12-02T00:05:24Z", "SELF_REPORTED", "STANDARD", Some("ACCEPTED"));
+        // Back to how an older release left it.
+        conn.execute("UPDATE trophy_state SET trusted_unlocked_at = NULL", []).unwrap();
+    }
+    let conn = open_and_init_db(&db).unwrap();
+    let trusted = |ach: &str| -> (Option<String>, String) {
+        conn.query_row(
+            "SELECT trusted_unlocked_at, last_unlocked_at FROM trophy_state WHERE canonical_achievement_id = ?1",
+            [ach],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(trusted("ach_one"), (Some("2026-12-02T00:05:24Z".into()), "2026-12-02T00:05:24Z".into()));
+    assert_eq!(trusted("ach_two"), (None, "2026-11-08T10:00:00Z".into()));
+    drop(conn);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A HELLO naming only its game resolves to the pack verified with a trusted key, not to an
+/// unsigned pack of the same game whose `pack_id` sorts first.
+#[test]
+fn a_game_only_hello_prefers_the_trusted_pack_over_an_unsigned_one_sorting_first() {
+    let dir = common::temp_test_dir("upgrade_trusted_tie");
+    let unsigned = serde_json::to_vec(&manifest("test.upgrade.aaa_unsigned", "aaa-build")).unwrap();
+    fs::create_dir_all(dir.join("packs")).unwrap();
+    fs::write(dir.join("packs/aaa.onehundo"), common::build_test_zip(&[("manifest.json", &unsigned, 0o100644 << 16)])).unwrap();
+    let engine = engine(&dir, None);
+    let sid = "dddddddd-0000-4000-8000-000000000001";
+    let (_, matched) = engine.start_session(
+        sid.to_string(),
+        PRODUCER.to_string(),
+        GAME.to_string(),
+        MatchQuery { canonical_game_id: Some(GAME.to_string()), ..Default::default() },
+        IngestionPlane::SemanticEvent,
+        ProgressionMode::Standard,
+        TrustTier::VerifiedIntegration,
+    );
+    assert_eq!(matched.expect("the game matches").pack_id, "test.upgrade.signed");
+    unlock(&engine, sid, 1, "ach_one");
+    let db = engine.db.lock().unwrap();
+    let class: String = db
+        .query_row("SELECT trust_classification FROM event_journal WHERE key = 'ach_one'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(class, TrustClassification::Trusted.as_str());
+    drop(db);
+    let _ = fs::remove_dir_all(&dir);
+}
