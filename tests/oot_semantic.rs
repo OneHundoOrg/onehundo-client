@@ -1,7 +1,7 @@
 //! `nintendo.oot.longshot.pc` 0.4.0 speaks Plane B with no Longshot code in the daemon: any
 //! runtime or bridge using `onehundo.h` as `longshot_pc` unlocks through the pack's
-//! `UNLOCK_REQUEST` rules. As shipped (unsigned) those unlocks are SELF_REPORTED; the same archive
-//! signed by a trusted key makes them TRUSTED (ADR-003), and SPECTATOR never records progress.
+//! `UNLOCK_REQUEST` rules. As shipped (signed with `onehundo-official-2026-12`) those unlocks are
+//! TRUSTED; an unsigned copy makes them SELF_REPORTED (ADR-003), and SPECTATOR never records progress.
 
 mod common;
 
@@ -51,12 +51,18 @@ fn zip_entries(mut file: fs::File) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn engine(dir: &Path, signed: bool) -> Arc<DaemonEngine> {
+    engine_with(dir, signed, |_| {})
+}
+
+/// `edit` changes the manifest before it is signed.
+fn engine_with(dir: &Path, signed: bool, edit: impl Fn(&mut Value)) -> Arc<DaemonEngine> {
     let cfg_dir = dir.join("cfg");
     let packs_dir = dir.join("packs");
     fs::create_dir_all(&cfg_dir).unwrap();
     fs::create_dir_all(&packs_dir).unwrap();
     let entries = repo_pack_entries();
     let mut manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
+    edit(&mut manifest);
     if signed {
         let key = SigningKey::from_bytes(&[33u8; 32]);
         let pk: String = key.verifying_key().as_bytes().iter().map(|b| format!("{:02x}", b)).collect();
@@ -141,18 +147,31 @@ fn journal(engine: &DaemonEngine, key: &str) -> (String, String, String) {
 }
 
 #[test]
-fn longshot_pc_unlocks_are_self_reported_while_the_pack_is_unsigned() {
-    let dir = common::temp_test_dir("oot_semantic_unsigned");
+fn the_shipped_pack_is_signed_by_the_official_key_and_unsigned_copies_are_self_reported() {
+    // As shipped: signed with onehundo-official-2026-12, which the bundled keyring trusts.
+    let dir = common::temp_test_dir("oot_semantic_shipped");
     let engine = engine(&dir, false);
     let sid = "0a0a0a0a-0000-4000-8000-000000000001";
     session(&engine, sid, ProgressionMode::Standard);
     assert_eq!(unlock(&engine, sid, 1, "a14"), vec!["a14".to_string()]);
     let (class, verification, provenance) = journal(&engine, "a14");
-    assert_eq!(class, "SELF_REPORTED");
-    assert_eq!(verification, "VERIFIED", "longshot_pc is the pack's declared producer");
+    assert_eq!((class.as_str(), verification.as_str()), ("TRUSTED", "VERIFIED"));
     let provenance: Value = serde_json::from_str(&provenance).unwrap();
-    assert_eq!(provenance["pack_verification"], "UNSIGNED");
+    assert_eq!(provenance["pack_verification"], "VERIFIED_TRUSTED_KEY");
+    assert_eq!(provenance["pack_key_id"], "onehundo-official-2026-12");
     assert_eq!(provenance["pack_version"], "0.4.0");
+    let _ = fs::remove_dir_all(&dir);
+
+    // The same archive without its signature: SELF_REPORTED, though longshot_pc is declared.
+    let dir = common::temp_test_dir("oot_semantic_unsigned");
+    let engine = engine_with(&dir, false, |m| {
+        m.as_object_mut().unwrap().remove("signature");
+    });
+    session(&engine, sid, ProgressionMode::Standard);
+    assert_eq!(unlock(&engine, sid, 1, "a14"), vec!["a14".to_string()]);
+    let (class, verification, provenance) = journal(&engine, "a14");
+    assert_eq!((class.as_str(), verification.as_str()), ("SELF_REPORTED", "VERIFIED"));
+    assert_eq!(serde_json::from_str::<Value>(&provenance).unwrap()["pack_verification"], "UNSIGNED");
     let _ = fs::remove_dir_all(&dir);
 }
 

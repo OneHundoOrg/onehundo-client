@@ -4,7 +4,9 @@
  *
  * Shows how onehundod classifies a live Plane B unlock for any pack (TRUSTED or SELF_REPORTED, with
  * provenance) without recording progress: SPECTATOR never mutates progression, so nothing it sends
- * reaches a profile. There is no mode option on purpose. Run it against an isolated daemon.
+ * reaches a profile. There is no mode option on purpose. Run it against an isolated daemon: its own
+ * HOME (or its save watchers read your real saves), --config-dir without credentials, --data-dir,
+ * --socket, --lock-file, --health-addr and an unreachable --platform-url.
  *
  *   plane_b_smoke <canonical_game_id> <producer_id> <achievement_id> [socket]
  *
