@@ -91,7 +91,7 @@ impl UnlockTrust {
     /// The Status tab and Library line.
     pub fn label(&self) -> String {
         match self {
-            Self::Trusted { .. } => "Unlocks count as: OneHundo, signed pack".to_string(),
+            Self::Trusted { .. } => "Unlocks count as: Verified".to_string(),
             Self::SelfReported { reason } => {
                 format!("Unlocks count as: Self-reported ({})", reason)
             }
@@ -101,7 +101,7 @@ impl UnlockTrust {
     /// The tray's status line says it in brackets after the title.
     pub fn tray_label(&self) -> &'static str {
         match self {
-            Self::Trusted { .. } => "signed pack",
+            Self::Trusted { .. } => "verified",
             Self::SelfReported { .. } => "self-reported",
         }
     }

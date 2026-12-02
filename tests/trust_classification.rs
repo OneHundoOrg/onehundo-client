@@ -430,8 +430,8 @@ fn desktop_says_what_unlocks_count_as_before_the_first_one() {
 
     start_semantic(&engine, sid, "trusted-build", TrustTier::Local);
     let (tray, trust) = shown(&engine);
-    assert_eq!(tray, "● Tracking: Trust Test (signed pack)");
-    assert_eq!(trust.label(), "Unlocks count as: OneHundo, signed pack");
+    assert_eq!(tray, "● Tracking: Trust Test (verified)");
+    assert_eq!(trust.label(), "Unlocks count as: Verified");
     assert_eq!(trust, UnlockTrust::Trusted { pack: format!("Pack 1.0.0 · {KEY_ID}") });
     assert_eq!(engine.health_snapshot().unwrap().trusted_events_count, 0, "nothing unlocked yet");
 
