@@ -102,9 +102,13 @@ fn engine_with(dir: &Path, signed: bool, edit: impl Fn(&mut Value)) -> Arc<Daemo
 
 /// A HELLO the way a generic `onehundo.h` runtime sends it: game ID and producer only.
 fn session(engine: &DaemonEngine, sid: &str, mode: ProgressionMode) {
+    session_as(engine, sid, mode, PRODUCER);
+}
+
+fn session_as(engine: &DaemonEngine, sid: &str, mode: ProgressionMode, producer: &str) {
     let (_, matched) = engine.start_session(
         sid.to_string(),
-        PRODUCER.to_string(),
+        producer.to_string(),
         GAME.to_string(),
         MatchQuery { canonical_game_id: Some(GAME.to_string()), ..Default::default() },
         IngestionPlane::SemanticEvent,
@@ -115,10 +119,14 @@ fn session(engine: &DaemonEngine, sid: &str, mode: ProgressionMode) {
 }
 
 fn unlock(engine: &DaemonEngine, sid: &str, seq: i64, key: &str) -> Vec<String> {
+    unlock_as(engine, sid, seq, key, PRODUCER)
+}
+
+fn unlock_as(engine: &DaemonEngine, sid: &str, seq: i64, key: &str, producer: &str) -> Vec<String> {
     let ev = SemanticEventPayload {
         event_type: "UNLOCK_REQUEST".into(),
         canonical_game_id: GAME.into(),
-        producer_id: PRODUCER.into(),
+        producer_id: producer.into(),
         session_id: sid.into(),
         sequence_number: seq,
         idempotency_key: None,
@@ -198,5 +206,40 @@ fn longshot_pc_unlocks_are_trusted_once_signed_and_spectator_records_nothing() {
     assert!(trophies.iter().any(|t| t.canonical_achievement_id == "a02" && t.trusted_unlocked_at.is_some()));
     // An ID the pack doesn't define unlocks nothing.
     assert!(unlock(&engine, standard, 2, "a99").is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// ADR-005: on the signed pack only its declared producer is TRUSTED, and only while the pack
+/// enables Plane B. The session label says the same before the first unlock.
+#[test]
+fn only_an_enabled_listed_producer_is_trusted_on_the_signed_pack() {
+    let session_label = |engine: &DaemonEngine, sid: &str| {
+        engine.sessions.lock().unwrap().get(sid).expect("session").trust_classification.as_str().to_string()
+    };
+    let dir = common::temp_test_dir("oot_semantic_allowlist");
+    let engine = engine(&dir, true);
+    let listed = "0c0c0c0c-0000-4000-8000-000000000001";
+    session(&engine, listed, ProgressionMode::Standard);
+    assert_eq!(session_label(&engine, listed), "TRUSTED");
+    unlock(&engine, listed, 1, "a03");
+    let (class, _, provenance) = journal(&engine, "a03");
+    assert_eq!(class, "TRUSTED");
+    assert_eq!(serde_json::from_str::<Value>(&provenance).unwrap()["ingestion_plane"], "SEMANTIC_EVENT");
+
+    let other = "0c0c0c0c-0000-4000-8000-000000000002";
+    session_as(&engine, other, ProgressionMode::Standard, "not_declared");
+    assert_eq!(session_label(&engine, other), "SELF_REPORTED");
+    assert_eq!(unlock_as(&engine, other, 1, "a04", "not_declared"), vec!["a04".to_string()]);
+    let (class, verification, _) = journal(&engine, "a04");
+    assert_eq!((class.as_str(), verification.as_str()), ("SELF_REPORTED", "PENDING"));
+    let _ = fs::remove_dir_all(&dir);
+
+    let dir = common::temp_test_dir("oot_semantic_disabled");
+    let engine = engine_with(&dir, true, |m| m["profiles"]["semantic"]["enabled"] = json!(false));
+    let sid = "0c0c0c0c-0000-4000-8000-000000000003";
+    session(&engine, sid, ProgressionMode::Standard);
+    assert_eq!(session_label(&engine, sid), "SELF_REPORTED");
+    unlock(&engine, sid, 1, "a05");
+    assert_eq!(journal(&engine, "a05").0, "SELF_REPORTED", "a pack that never opted into Plane B");
     let _ = fs::remove_dir_all(&dir);
 }

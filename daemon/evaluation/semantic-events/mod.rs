@@ -1,7 +1,7 @@
 use crate::core::types::{
-    EventKind, EvidenceClass, ProgressionMode, TrustTier, VerificationState,
+    EventKind, EvidenceClass, IngestionPlane, ProgressionMode, TrustTier, VerificationState,
 };
-use crate::core::trust::{derive_trust_classification, EventProvenance, SourceKind};
+use crate::core::trust::{derive_trust_classification, semantic_producer_allowed, EventProvenance};
 use crate::packs::manifest::{LoadedPack, SemanticRule};
 use crate::storage::journal::{insert_journal_event_tx, JournalEventInput};
 use crate::storage::state::{apply_stat_update_tx, record_trophy_unlock_tx};
@@ -112,10 +112,7 @@ pub fn evaluate_and_commit_plane_b(
         .unwrap_or(EvidenceClass::DirectIntegrationEvent);
 
     // Determine effective verification state based on trust lane + pack producer authorization
-    let producer_authorized = pack
-        .and_then(|p| p.manifest.profiles.semantic.as_ref())
-        .map(|s| s.enabled && s.producer_ids.iter().any(|pid| pid == &ev.producer_id))
-        .unwrap_or(false);
+    let producer_authorized = semantic_producer_allowed(pack, &ev.producer_id);
 
     let effective_verification = match effective_trust {
         TrustTier::Local => VerificationState::Unverified,
@@ -129,7 +126,7 @@ pub fn evaluate_and_commit_plane_b(
         TrustTier::Competitive => VerificationState::Pending,
     };
 
-    let provenance = EventProvenance::with_pack(SourceKind::LiveRuntime, pack);
+    let provenance = EventProvenance::live(pack, IngestionPlane::SemanticEvent);
     let journal_input = JournalEventInput {
         producer_id: ev.producer_id.clone(),
         session_id: ev.session_id.clone(),
@@ -153,6 +150,7 @@ pub fn evaluate_and_commit_plane_b(
             effective_verification,
             &provenance,
             ctx.session_fair_play_clean,
+            producer_authorized,
         ),
         provenance,
     };

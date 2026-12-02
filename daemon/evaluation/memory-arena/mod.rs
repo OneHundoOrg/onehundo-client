@@ -1,8 +1,8 @@
 use crate::core::types::{
-    now_rfc3339, EventKind, EvidenceClass, LifecycleSignal, ProgressionMode, TrustTier,
-    VerificationState,
+    now_rfc3339, EventKind, EvidenceClass, IngestionPlane, LifecycleSignal, ProgressionMode,
+    TrustTier, VerificationState,
 };
-use crate::core::trust::{derive_trust_classification, EventProvenance, SourceKind};
+use crate::core::trust::{derive_trust_classification, semantic_producer_allowed, EventProvenance};
 use crate::packs::manifest::{LoadedPack, MemoryConditionSpec, MemoryRule};
 use crate::storage::journal::{insert_journal_event_tx, record_frame_gap_db, JournalEventInput};
 use crate::storage::state::{
@@ -548,7 +548,8 @@ impl MemoryArenaEvaluatorState {
                 TrustTier::Competitive => VerificationState::Pending,
             };
 
-            let provenance = EventProvenance::with_pack(SourceKind::LiveRuntime, pack);
+            let provenance = EventProvenance::live(pack, IngestionPlane::MemoryArena);
+            let producer_allowed = semantic_producer_allowed(pack, producer_id);
             let tx = conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| e.to_string())?;
@@ -587,6 +588,7 @@ impl MemoryArenaEvaluatorState {
                         ver_state,
                         &provenance,
                         self.session_fair_play_clean,
+                        producer_allowed,
                     ),
                     provenance: provenance.clone(),
                 };
@@ -649,6 +651,7 @@ impl MemoryArenaEvaluatorState {
                         ver_state,
                         &provenance,
                         self.session_fair_play_clean,
+                        producer_allowed,
                     ),
                     provenance: provenance.clone(),
                 };
