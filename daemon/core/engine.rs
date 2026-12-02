@@ -31,7 +31,7 @@ use crate::observation::external_importers::{
 use crate::packs::matcher::{glob_matches, MatchQuery, PackMatchResult, PackRegistry};
 use crate::storage::journal::{open_and_init_db, query_journal_stats, record_frame_gap_db};
 use crate::storage::state::{list_encore_runs, list_stats, list_trophies};
-use crate::sync::client::{register_device, sync_pending_batch, SyncBatchSummary};
+use crate::sync::client::{register_device, sync_pending_batch, SyncBatchSummary, TrustedUpgrade};
 use crate::ui::notifications::{
     NotificationDispatchReport, NotificationManager, SessionNotificationTracker,
 };
@@ -1591,6 +1591,46 @@ impl DaemonEngine {
         }
     }
 
+    /// Celebrates unlocks the platform upgraded to `TRUSTED` that the daemon hadn't recorded as
+    /// such, exactly like a first unlock (platform decision 0061).
+    fn notify_trusted_upgrades(&self, upgrades: &[TrustedUpgrade]) {
+        for up in upgrades {
+            let (Some(mode), Some(trust), Some(verification)) = (
+                ProgressionMode::from_str_strict(&up.progression_mode),
+                TrustTier::from_str_strict(&up.trust_tier),
+                VerificationState::from_str_strict(&up.verification_state),
+            ) else {
+                continue;
+            };
+            let (game_title, title, description, points) = {
+                let packs = self.packs.lock().unwrap();
+                let pack = packs.find_by_game_id(&up.canonical_game_id);
+                let def = pack.and_then(|p| {
+                    p.manifest
+                        .achievements
+                        .iter()
+                        .find(|a| a.canonical_achievement_id == up.canonical_achievement_id)
+                });
+                (
+                    pack.map(|p| p.manifest.title.clone()),
+                    def.map(|d| d.title.clone()).unwrap_or_else(|| up.canonical_achievement_id.clone()),
+                    def.map(|d| d.description.clone()).unwrap_or_default(),
+                    def.map(|d| d.points).unwrap_or(0),
+                )
+            };
+            self.notifications.notify_unlock(
+                &up.canonical_game_id,
+                game_title.as_deref(),
+                &title,
+                &description,
+                points,
+                mode,
+                trust,
+                verification,
+            );
+        }
+    }
+
     pub fn sync_if_pending(&self) -> Result<Option<SyncBatchSummary>, String> {
         if self.config.platform_url.is_none() {
             return Ok(None);
@@ -1606,6 +1646,7 @@ impl DaemonEngine {
         let mut total_synced = 0usize;
         let mut last_receipt: Option<String> = None;
         let mut last_acceptance: Option<String> = None;
+        let mut trusted_upgrades = Vec::new();
 
         while self.pending_sync_count()? > 0 {
             let batch = self.sync_now()?;
@@ -1619,12 +1660,14 @@ impl DaemonEngine {
             if batch.last_acceptance_status.is_some() {
                 last_acceptance = batch.last_acceptance_status;
             }
+            trusted_upgrades.extend(batch.trusted_upgrades);
         }
 
         Ok(Some(SyncBatchSummary {
             synced_count: total_synced,
             batch_receipt_status: last_receipt,
             last_acceptance_status: last_acceptance,
+            trusted_upgrades,
         }))
     }
 
@@ -1651,6 +1694,9 @@ impl DaemonEngine {
             let mut db = self.db.lock().unwrap();
             sync_pending_batch(&mut db, &base_url, &creds, self.config.sync_batch_size)
         };
+        if let Ok(summary) = &res {
+            self.notify_trusted_upgrades(&summary.trusted_upgrades);
+        }
 
         let mut tel = self.sync_telemetry.lock().unwrap();
         tel.device_registered = creds.device_token.is_some();

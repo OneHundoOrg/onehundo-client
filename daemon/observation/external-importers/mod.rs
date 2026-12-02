@@ -412,6 +412,7 @@ pub fn import_observation_records_with_source(
                     rec.trust_tier,
                     rec.evidence_class,
                     rec.verification_state,
+                    TrustClassification::SelfReported,
                 )?;
             } else if rec.record_kind == "STAT_SNAPSHOT" || rec.record_kind == "PLAYTIME_EVIDENCE" {
                 let _ = apply_stat_update_tx(

@@ -653,6 +653,7 @@ impl MemoryArenaEvaluatorState {
                     provenance: provenance.clone(),
                 };
                 let _ = insert_journal_event_tx(&tx, &j_ev)?;
+                let classification = j_ev.trust_classification;
                 let _ = record_trophy_unlock_tx(
                     &tx,
                     &self.canonical_game_id,
@@ -663,6 +664,7 @@ impl MemoryArenaEvaluatorState {
                     trust_tier,
                     EvidenceClass::RuntimeObserved,
                     ver_state,
+                    classification,
                 )?;
             }
             tx.commit().map_err(|e| e.to_string())?;

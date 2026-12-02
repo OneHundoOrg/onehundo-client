@@ -1,3 +1,4 @@
+use crate::core::trust::TrustClassification;
 use crate::core::types::{
     now_unix_secs, EvidenceClass, ProgressionMode, TrustTier, VerificationState,
 };
@@ -15,6 +16,19 @@ pub struct TrophyRecord {
     pub trust_tier: String,
     pub evidence_class: String,
     pub verification_state: String,
+    /// Earliest `TRUSTED` unlock; `None` while every unlock was `SELF_REPORTED`.
+    #[serde(default)]
+    pub trusted_unlocked_at: Option<String>,
+}
+
+/// What recording one unlock did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnlockRecorded {
+    /// The first unlock of this achievement in this mode.
+    pub first_time: bool,
+    /// The first `TRUSTED` unlock of an achievement held only as `SELF_REPORTED` until now: it is
+    /// celebrated like a first unlock (platform decision 0061).
+    pub upgraded_to_trusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,10 +131,13 @@ pub fn apply_stat_update_tx(
 }
 
 /// Record an achievement unlock in materialized `trophy_state`.
-/// - SPECTATOR: NEVER mutates `trophy_state` or `encore_runs`. Returns `Ok(false)`.
-/// - STANDARD: Preserves `first_unlocked_at` forever (`INSERT OR IGNORE`). Returns `Ok(true)` only on first unlock.
+/// - SPECTATOR: NEVER mutates `trophy_state` or `encore_runs`. Returns nothing recorded.
+/// - STANDARD: Preserves `first_unlocked_at` forever. `first_time` only on the first unlock.
 /// - ENCORE: Preserves historical `first_unlocked_at` (never overwrites `STANDARD` nor previous `ENCORE` first unlock),
 ///   increments `replay_count`, and logs each replay run separately in `encore_runs`.
+/// - `TRUSTED`: the earliest `TRUSTED` unlock is kept in `trusted_unlocked_at`, never mixed with a
+///   self-reported time. The first one on a row that had none is `upgraded_to_trusted`, and it
+///   becomes the row's `last_unlocked_at` so Recent unlocks lists it first.
 // Carries all four orthogonal dimensions explicitly (AGENTS.md §4); public API used by tests.
 #[allow(clippy::too_many_arguments)]
 pub fn record_trophy_unlock_tx(
@@ -133,15 +150,17 @@ pub fn record_trophy_unlock_tx(
     trust_tier: TrustTier,
     evidence_class: EvidenceClass,
     verification_state: VerificationState,
-) -> Result<bool, String> {
+    trust_classification: TrustClassification,
+) -> Result<UnlockRecorded, String> {
     if progression_mode == ProgressionMode::Spectator {
-        return Ok(false);
+        return Ok(UnlockRecorded::default());
     }
 
     let mode_str = progression_mode.as_str();
-    let existing: Option<String> = tx
+    let trusted = trust_classification == TrustClassification::Trusted;
+    let existing: Option<Option<String>> = tx
         .query_row(
-            "SELECT first_unlocked_at FROM trophy_state
+            "SELECT trusted_unlocked_at FROM trophy_state
              WHERE canonical_game_id = ?1 AND canonical_achievement_id = ?2 AND progression_mode = ?3",
             params![canonical_game_id, canonical_achievement_id, mode_str],
             |r| r.get(0),
@@ -149,36 +168,55 @@ pub fn record_trophy_unlock_tx(
         .optional()
         .map_err(|e| e.to_string())?;
 
-    let is_first_unlock = existing.is_none();
-
-    if is_first_unlock {
-        tx.execute(
-            "INSERT INTO trophy_state (
-                canonical_game_id, canonical_achievement_id, progression_mode,
-                first_unlocked_at, last_unlocked_at, replay_count,
-                trust_tier, evidence_class, verification_state
-            ) VALUES (?1, ?2, ?3, ?4, ?4, 1, ?5, ?6, ?7)",
-            params![
-                canonical_game_id,
-                canonical_achievement_id,
-                mode_str,
-                unlocked_at,
-                trust_tier.as_str(),
-                evidence_class.as_str(),
-                verification_state.as_str()
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    } else if progression_mode == ProgressionMode::Encore {
-        // Preserve historical first_unlocked_at while tracking replay count & last_unlocked_at
-        tx.execute(
-            "UPDATE trophy_state
-             SET replay_count = replay_count + 1,
-                 last_unlocked_at = ?4
-             WHERE canonical_game_id = ?1 AND canonical_achievement_id = ?2 AND progression_mode = ?3",
-            params![canonical_game_id, canonical_achievement_id, mode_str, unlocked_at],
-        )
-        .map_err(|e| e.to_string())?;
+    let mut recorded = UnlockRecorded::default();
+    match &existing {
+        None => {
+            recorded.first_time = true;
+            tx.execute(
+                "INSERT INTO trophy_state (
+                    canonical_game_id, canonical_achievement_id, progression_mode,
+                    first_unlocked_at, last_unlocked_at, replay_count,
+                    trust_tier, evidence_class, verification_state, trusted_unlocked_at
+                ) VALUES (?1, ?2, ?3, ?4, ?4, 1, ?5, ?6, ?7, ?8)",
+                params![
+                    canonical_game_id,
+                    canonical_achievement_id,
+                    mode_str,
+                    unlocked_at,
+                    trust_tier.as_str(),
+                    evidence_class.as_str(),
+                    verification_state.as_str(),
+                    trusted.then_some(unlocked_at),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Some(trusted_at) => {
+            if progression_mode == ProgressionMode::Encore {
+                // Preserve historical first_unlocked_at while tracking replay count & last_unlocked_at
+                tx.execute(
+                    "UPDATE trophy_state
+                     SET replay_count = replay_count + 1,
+                         last_unlocked_at = ?4
+                     WHERE canonical_game_id = ?1 AND canonical_achievement_id = ?2 AND progression_mode = ?3",
+                    params![canonical_game_id, canonical_achievement_id, mode_str, unlocked_at],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if trusted {
+                recorded.upgraded_to_trusted = trusted_at.is_none();
+                record_trusted_time_tx(
+                    tx,
+                    canonical_game_id,
+                    canonical_achievement_id,
+                    mode_str,
+                    unlocked_at,
+                    trust_tier,
+                    evidence_class,
+                    verification_state,
+                )?;
+            }
+        }
     }
 
     if progression_mode == ProgressionMode::Encore {
@@ -200,7 +238,66 @@ pub fn record_trophy_unlock_tx(
         .map_err(|e| e.to_string())?;
     }
 
-    Ok(is_first_unlock)
+    Ok(recorded)
+}
+
+/// Keeps the earliest `TRUSTED` time on an existing row. The first one also takes the row's
+/// dimensions and `last_unlocked_at`, so the local list shows the verified unlock and its date.
+#[allow(clippy::too_many_arguments)]
+fn record_trusted_time_tx(
+    tx: &Transaction<'_>,
+    canonical_game_id: &str,
+    canonical_achievement_id: &str,
+    mode_str: &str,
+    unlocked_at: &str,
+    trust_tier: TrustTier,
+    evidence_class: EvidenceClass,
+    verification_state: VerificationState,
+) -> Result<(), String> {
+    tx.execute(
+        "UPDATE trophy_state
+         SET last_unlocked_at = CASE WHEN trusted_unlocked_at IS NULL THEN ?4 ELSE last_unlocked_at END,
+             trust_tier = CASE WHEN trusted_unlocked_at IS NULL THEN ?5 ELSE trust_tier END,
+             evidence_class = CASE WHEN trusted_unlocked_at IS NULL THEN ?6 ELSE evidence_class END,
+             verification_state = CASE WHEN trusted_unlocked_at IS NULL THEN ?7 ELSE verification_state END,
+             trusted_unlocked_at = CASE
+                 WHEN trusted_unlocked_at IS NULL OR ?4 < trusted_unlocked_at THEN ?4
+                 ELSE trusted_unlocked_at END
+         WHERE canonical_game_id = ?1 AND canonical_achievement_id = ?2 AND progression_mode = ?3",
+        params![
+            canonical_game_id,
+            canonical_achievement_id,
+            mode_str,
+            unlocked_at,
+            trust_tier.as_str(),
+            evidence_class.as_str(),
+            verification_state.as_str()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The platform reported `upgraded_to_trusted` for an unlock (protocol §4.3). Records it locally
+/// when the daemon hadn't (a row from before this column, or a TRUSTED unlock journaled by an older
+/// release). Returns true only when it was new here, so the caller celebrates it exactly once.
+pub fn apply_platform_trusted_upgrade(
+    conn: &Connection,
+    canonical_game_id: &str,
+    canonical_achievement_id: &str,
+    progression_mode: &str,
+    unlocked_at: &str,
+) -> Result<bool, String> {
+    let changed = conn
+        .execute(
+            "UPDATE trophy_state
+             SET trusted_unlocked_at = ?4, last_unlocked_at = ?4
+             WHERE canonical_game_id = ?1 AND canonical_achievement_id = ?2 AND progression_mode = ?3
+               AND trusted_unlocked_at IS NULL",
+            params![canonical_game_id, canonical_achievement_id, progression_mode, unlocked_at],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(changed > 0)
 }
 
 pub fn save_plane_a_progress_state(
@@ -242,13 +339,13 @@ pub fn list_trophies(
     let sql = if canonical_game_id.is_some() {
         "SELECT canonical_game_id, canonical_achievement_id, progression_mode,
                 first_unlocked_at, last_unlocked_at, replay_count,
-                trust_tier, evidence_class, verification_state
+                trust_tier, evidence_class, verification_state, trusted_unlocked_at
          FROM trophy_state WHERE canonical_game_id = ?1
          ORDER BY first_unlocked_at ASC"
     } else {
         "SELECT canonical_game_id, canonical_achievement_id, progression_mode,
                 first_unlocked_at, last_unlocked_at, replay_count,
-                trust_tier, evidence_class, verification_state
+                trust_tier, evidence_class, verification_state, trusted_unlocked_at
          FROM trophy_state ORDER BY first_unlocked_at ASC"
     };
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -264,6 +361,7 @@ pub fn list_trophies(
             trust_tier: r.get(6)?,
             evidence_class: r.get(7)?,
             verification_state: r.get(8)?,
+            trusted_unlocked_at: r.get(9)?,
         })
     };
     if let Some(gid) = canonical_game_id {

@@ -2,6 +2,7 @@ use crate::core::config::{generate_uuid_v4, redact_secrets, save_credentials, Cr
 use crate::core::trust::{EventProvenance, TrustClassification};
 use crate::core::types::{AcceptanceStatus, ReceiptStatus, VerificationState, PROTOCOL_VERSION};
 use crate::storage::journal::{fetch_pending_sync_events, mark_event_sync_outcome};
+use crate::storage::state::apply_platform_trusted_upgrade;
 use crate::sync::http::http_request;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,12 @@ pub struct SyncEventResult {
     /// The platform's own classification (absent from older servers).
     #[serde(default)]
     pub trust_classification: Option<TrustClassification>,
+    /// First unlock of the achievement in its mode (absent from older servers).
+    #[serde(default)]
+    pub newly_unlocked: bool,
+    /// First `TRUSTED` unlock of an achievement the player had only `SELF_REPORTED`.
+    #[serde(default)]
+    pub upgraded_to_trusted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,6 +99,21 @@ pub struct SyncBatchSummary {
     pub synced_count: usize,
     pub batch_receipt_status: Option<String>,
     pub last_acceptance_status: Option<String>,
+    /// Unlocks the platform reported as upgraded to `TRUSTED` that this daemon hadn't recorded
+    /// yet; the caller celebrates each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_upgrades: Vec<TrustedUpgrade>,
+}
+
+/// One achievement newly recorded as `TRUSTED` from a sync response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedUpgrade {
+    pub canonical_game_id: String,
+    pub canonical_achievement_id: String,
+    pub progression_mode: String,
+    pub unlocked_at: String,
+    pub trust_tier: String,
+    pub verification_state: String,
 }
 
 fn current_platform_os() -> &'static str {
@@ -196,6 +218,7 @@ pub fn sync_pending_batch(
             synced_count: 0,
             batch_receipt_status: None,
             last_acceptance_status: None,
+            trusted_upgrades: Vec::new(),
         });
     }
 
@@ -269,10 +292,30 @@ pub fn sync_pending_batch(
 
     mark_event_sync_outcome(conn, &outcomes)?;
 
+    // An upgrade the daemon already recorded (and celebrated) when it journaled the unlock changes
+    // nothing here; only one it hadn't is recorded and handed back.
+    let mut trusted_upgrades = Vec::new();
+    for r in parsed.results.iter().filter(|r| r.upgraded_to_trusted) {
+        let Some(row) = rows.iter().find(|row| row.idempotency_key == r.idempotency_key) else {
+            continue;
+        };
+        if apply_platform_trusted_upgrade(conn, &row.canonical_game_id, &row.key, &row.progression_mode, &row.occurred_at)? {
+            trusted_upgrades.push(TrustedUpgrade {
+                canonical_game_id: row.canonical_game_id.clone(),
+                canonical_achievement_id: row.key.clone(),
+                progression_mode: row.progression_mode.clone(),
+                unlocked_at: row.occurred_at.clone(),
+                trust_tier: row.trust_tier.clone(),
+                verification_state: row.verification_state.clone(),
+            });
+        }
+    }
+
     Ok(SyncBatchSummary {
         synced_count: count,
         batch_receipt_status: Some(parsed.batch_receipt_status.as_str().to_string()),
         last_acceptance_status: last_acceptance,
+        trusted_upgrades,
     })
 }
 

@@ -46,6 +46,9 @@ pub struct UnlockedAchievementInfo {
     pub trust_tier: TrustTier,
     pub verification_state: VerificationState,
     pub first_time: bool,
+    /// The first `TRUSTED` unlock of an achievement held only as `SELF_REPORTED` (decision 0061).
+    #[serde(default)]
+    pub upgraded_to_trusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,7 +313,7 @@ pub fn evaluate_and_commit_plane_b(
             effective_verification
         };
 
-        let first_time = record_trophy_unlock_tx(
+        let recorded = record_trophy_unlock_tx(
             &tx,
             &ev.canonical_game_id,
             &ach_id,
@@ -320,10 +323,12 @@ pub fn evaluate_and_commit_plane_b(
             effective_trust,
             evidence_class,
             ach_ver,
+            journal_input.trust_classification,
         )?;
+        let first_time = recorded.first_time;
 
-        // Also allow notification on ENCORE replay or first STANDARD unlock
-        if first_time || effective_mode == ProgressionMode::Encore {
+        // Notify on a first unlock, a first TRUSTED unlock of a self-reported one, or an ENCORE replay.
+        if first_time || recorded.upgraded_to_trusted || effective_mode == ProgressionMode::Encore {
             // Check existing state for title/points
             let (title, description, points) = if let Some(d) = def {
                 (d.title.clone(), d.description.clone(), d.points)
@@ -339,6 +344,7 @@ pub fn evaluate_and_commit_plane_b(
                 trust_tier: effective_trust,
                 verification_state: ach_ver,
                 first_time,
+                upgraded_to_trusted: recorded.upgraded_to_trusted,
             });
         }
     }

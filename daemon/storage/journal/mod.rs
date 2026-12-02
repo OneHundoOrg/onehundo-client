@@ -137,6 +137,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
             trust_tier               TEXT NOT NULL,
             evidence_class           TEXT NOT NULL,
             verification_state       TEXT NOT NULL,
+            trusted_unlocked_at      TEXT,
             PRIMARY KEY (canonical_game_id, canonical_achievement_id, progression_mode)
         );
 
@@ -196,6 +197,7 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| format!("failed to initialize SQLite schema: {}", e))?;
     migrate_event_journal_trust_columns(&conn)?;
+    migrate_trophy_state_trusted_column(&conn)?;
 
     Ok(conn)
 }
@@ -220,6 +222,24 @@ fn migrate_event_journal_trust_columns(conn: &Connection) -> Result<(), String> 
     if !columns.iter().any(|c| c == "provenance_json") {
         conn.execute_batch("ALTER TABLE event_journal ADD COLUMN provenance_json TEXT;")
             .map_err(|e| format!("failed adding provenance_json column: {}", e))?;
+    }
+    Ok(())
+}
+
+/// `trophy_state` rows from before platform decision 0061 have no earliest `TRUSTED` time; they
+/// stay `NULL` (self-reported) until a `TRUSTED` unlock of the achievement is recorded.
+fn migrate_trophy_state_trusted_column(conn: &Connection) -> Result<(), String> {
+    let has: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('trophy_state') WHERE name = 'trusted_unlocked_at'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| format!("failed reading trophy_state columns: {}", e))?
+        > 0;
+    if !has {
+        conn.execute_batch("ALTER TABLE trophy_state ADD COLUMN trusted_unlocked_at TEXT;")
+            .map_err(|e| format!("failed adding trusted_unlocked_at column: {}", e))?;
     }
     Ok(())
 }
