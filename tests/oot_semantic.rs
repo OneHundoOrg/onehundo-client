@@ -1,0 +1,183 @@
+//! `nintendo.oot.longshot.pc` 0.4.0 speaks Plane B with no Longshot code in the daemon: any
+//! runtime or bridge using `onehundo.h` as `longshot_pc` unlocks through the pack's
+//! `UNLOCK_REQUEST` rules. As shipped (unsigned) those unlocks are SELF_REPORTED; the same archive
+//! signed by a trusted key makes them TRUSTED (ADR-003), and SPECTATOR never records progress.
+
+mod common;
+
+use ed25519_dalek::{Signer, SigningKey};
+use onehundo_client::core::config::DaemonConfig;
+use onehundo_client::core::engine::DaemonEngine;
+use onehundo_client::core::types::{IngestionPlane, ProgressionMode, TrustTier};
+use onehundo_client::evaluation::semantic_events::SemanticEventPayload;
+use onehundo_client::packs::matcher::MatchQuery;
+use onehundo_client::packs::signature::pack_signing_message;
+use onehundo_client::storage::state::list_trophies;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+
+const GAME: &str = "nintendo.oot.longshot.pc";
+const PRODUCER: &str = "longshot_pc";
+const KEY_ID: &str = "oot-semantic-test-publisher";
+
+fn repo_pack_entries() -> BTreeMap<String, Vec<u8>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/nintendo.oot.longshot.pc.onehundo");
+    zip_entries(fs::File::open(path).unwrap())
+}
+
+/// Stored (uncompressed) entries only, as every shipped pack archive is.
+fn zip_entries(mut file: fs::File) -> BTreeMap<String, Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    let mut out = BTreeMap::new();
+    let mut i = 0;
+    while i + 30 <= bytes.len() && bytes[i..i + 4] == [0x50, 0x4b, 0x03, 0x04] {
+        let u16_at = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]) as usize;
+        let u32_at = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]) as usize;
+        assert_eq!(u16_at(i + 8), 0, "pack entries are stored");
+        let size = u32_at(i + 18);
+        let name_len = u16_at(i + 26);
+        let extra_len = u16_at(i + 28);
+        let name = String::from_utf8(bytes[i + 30..i + 30 + name_len].to_vec()).unwrap();
+        let start = i + 30 + name_len + extra_len;
+        out.insert(name, bytes[start..start + size].to_vec());
+        i = start + size;
+    }
+    out
+}
+
+fn engine(dir: &Path, signed: bool) -> Arc<DaemonEngine> {
+    let cfg_dir = dir.join("cfg");
+    let packs_dir = dir.join("packs");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&packs_dir).unwrap();
+    let entries = repo_pack_entries();
+    let mut manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
+    if signed {
+        let key = SigningKey::from_bytes(&[33u8; 32]);
+        let pk: String = key.verifying_key().as_bytes().iter().map(|b| format!("{:02x}", b)).collect();
+        fs::write(
+            cfg_dir.join("trusted-keys.json"),
+            json!({"keyring_version": "0.1.0", "keys": [{"key_id": KEY_ID, "public_key": pk, "publisher": "OoT test"}]}).to_string(),
+        )
+        .unwrap();
+        manifest["signature"] = json!({
+            "alg": "ed25519", "key_id": KEY_ID, "signer_public_key": pk,
+            "canonicalization": "rfc8785-jcs", "signed_at": "2026-12-02T00:00:00Z"
+        });
+        let others: BTreeMap<String, Vec<u8>> =
+            entries.iter().filter(|(n, _)| *n != "manifest.json").map(|(n, b)| (n.clone(), b.clone())).collect();
+        let message = pack_signing_message(&manifest, &others).unwrap();
+        let sig: String = key.sign(&message).to_bytes().iter().map(|b| format!("{:02x}", b)).collect();
+        manifest["signature"]["sig"] = json!(sig);
+    }
+    let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+    let mut files: Vec<(&str, &[u8], u32)> = vec![("manifest.json", &manifest, 0o100644 << 16)];
+    for (name, body) in &entries {
+        if name != "manifest.json" {
+            files.push((name, body, 0o100644 << 16));
+        }
+    }
+    fs::write(packs_dir.join("oot.onehundo"), common::build_test_zip(&files)).unwrap();
+    let cfg = DaemonConfig {
+        config_dir: cfg_dir,
+        data_dir: dir.join("data"),
+        packs_dirs: vec![packs_dir],
+        notifications_enabled: false,
+        watch_home_override: Some(dir.join("home")),
+        ..Default::default()
+    };
+    DaemonEngine::initialize(cfg).expect("init engine")
+}
+
+/// A HELLO the way a generic `onehundo.h` runtime sends it: game ID and producer only.
+fn session(engine: &DaemonEngine, sid: &str, mode: ProgressionMode) {
+    let (_, matched) = engine.start_session(
+        sid.to_string(),
+        PRODUCER.to_string(),
+        GAME.to_string(),
+        MatchQuery { canonical_game_id: Some(GAME.to_string()), ..Default::default() },
+        IngestionPlane::SemanticEvent,
+        mode,
+        TrustTier::VerifiedIntegration,
+    );
+    assert_eq!(matched.expect("the OoT pack matches").pack_id, GAME);
+}
+
+fn unlock(engine: &DaemonEngine, sid: &str, seq: i64, key: &str) -> Vec<String> {
+    let ev = SemanticEventPayload {
+        event_type: "UNLOCK_REQUEST".into(),
+        canonical_game_id: GAME.into(),
+        producer_id: PRODUCER.into(),
+        session_id: sid.into(),
+        sequence_number: seq,
+        idempotency_key: None,
+        timestamp_nanos: None,
+        key: key.into(),
+        int_value: Some(1),
+        float_value: None,
+        string_value: None,
+        progression_mode: None,
+        trust_tier: None,
+        evidence_class: None,
+        verification_state: None,
+    };
+    let out = engine.handle_plane_b_event(Some(sid), &ev, "{}").expect("plane B event commits");
+    out.newly_unlocked.into_iter().map(|u| u.canonical_achievement_id).collect()
+}
+
+fn journal(engine: &DaemonEngine, key: &str) -> (String, String, String) {
+    let db = engine.db.lock().unwrap();
+    db.query_row(
+        "SELECT trust_classification, verification_state, provenance_json FROM event_journal WHERE key = ?1",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn longshot_pc_unlocks_are_self_reported_while_the_pack_is_unsigned() {
+    let dir = common::temp_test_dir("oot_semantic_unsigned");
+    let engine = engine(&dir, false);
+    let sid = "0a0a0a0a-0000-4000-8000-000000000001";
+    session(&engine, sid, ProgressionMode::Standard);
+    assert_eq!(unlock(&engine, sid, 1, "a14"), vec!["a14".to_string()]);
+    let (class, verification, provenance) = journal(&engine, "a14");
+    assert_eq!(class, "SELF_REPORTED");
+    assert_eq!(verification, "VERIFIED", "longshot_pc is the pack's declared producer");
+    let provenance: Value = serde_json::from_str(&provenance).unwrap();
+    assert_eq!(provenance["pack_verification"], "UNSIGNED");
+    assert_eq!(provenance["pack_version"], "0.4.0");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn longshot_pc_unlocks_are_trusted_once_signed_and_spectator_records_nothing() {
+    let dir = common::temp_test_dir("oot_semantic_signed");
+    let engine = engine(&dir, true);
+    let spectator = "0b0b0b0b-0000-4000-8000-000000000001";
+    session(&engine, spectator, ProgressionMode::Spectator);
+    assert!(unlock(&engine, spectator, 1, "a40").is_empty(), "SPECTATOR never records progress");
+    let (class, _, provenance) = journal(&engine, "a40");
+    assert_eq!(class, "TRUSTED", "the journal still shows how a live unlock is classified");
+    let provenance: Value = serde_json::from_str(&provenance).unwrap();
+    assert_eq!(provenance["source_kind"], "LIVE_RUNTIME");
+    assert_eq!(provenance["pack_verification"], "VERIFIED_TRUSTED_KEY");
+    assert_eq!(provenance["pack_key_id"], KEY_ID);
+    assert!(list_trophies(&engine.db.lock().unwrap(), Some(GAME)).unwrap().is_empty());
+
+    let standard = "0b0b0b0b-0000-4000-8000-000000000002";
+    session(&engine, standard, ProgressionMode::Standard);
+    assert_eq!(unlock(&engine, standard, 1, "a02"), vec!["a02".to_string()]);
+    assert_eq!(journal(&engine, "a02").0, "TRUSTED");
+    let trophies = list_trophies(&engine.db.lock().unwrap(), Some(GAME)).unwrap();
+    assert!(trophies.iter().any(|t| t.canonical_achievement_id == "a02" && t.trusted_unlocked_at.is_some()));
+    // An ID the pack doesn't define unlocks nothing.
+    assert!(unlock(&engine, standard, 2, "a99").is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}

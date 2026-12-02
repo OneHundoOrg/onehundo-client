@@ -82,9 +82,23 @@ fn validates_oot_longshot_production_pack() {
         loaded.mapped_oap_edition.as_deref(),
         Some("nintendo-provisional-oot-switch2")
     );
-    assert_eq!(loaded.manifest.achievements.len(), 13);
+    assert_eq!(loaded.manifest.pack_version.as_deref(), Some("0.4.0"));
+    // a01-a13 keep their IDs and catalog mapping (decision 0055); a14-a43 are catalog subsets.
+    assert_eq!(loaded.manifest.achievements.len(), 43);
     assert_eq!(loaded.manifest.achievements[0].canonical_achievement_id, "a01");
     assert_eq!(loaded.manifest.achievements[0].title, "It works, it works!");
+    assert_eq!(loaded.manifest.achievements[12].canonical_achievement_id, "a13");
+    // Plane B: any runtime speaking onehundo.h as `longshot_pc` unlocks by UNLOCK_REQUEST, with
+    // one rule per achievement; Plane C keeps watching progress.sav.
+    let semantic = loaded.manifest.profiles.semantic.as_ref().expect("semantic profile");
+    assert!(semantic.enabled);
+    assert_eq!(semantic.producer_ids, vec!["longshot_pc".to_string()]);
+    assert_eq!(loaded.semantic_rules.len(), 43);
+    for (rule, ach) in loaded.semantic_rules.iter().zip(&loaded.manifest.achievements) {
+        assert_eq!(rule.event, "UNLOCK_REQUEST");
+        assert_eq!(rule.achievement_id, ach.canonical_achievement_id);
+    }
+    assert!(loaded.manifest.profiles.observation.as_ref().is_some_and(|o| o.enabled));
 
     let mut reg = PackRegistry::new();
     reg.insert_pack(loaded);

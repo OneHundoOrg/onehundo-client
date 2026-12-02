@@ -58,7 +58,8 @@ jobs:
           gcc -std=c99 -pedantic -Wall -Wextra -Werror -I../onehundo-protocol/include -fsyntax-only \
             integrations/emulators/plane_a_emulator_harness.c \
             integrations/static-recompilations/plane_a_recomp_harness.c \
-            integrations/native-ports/bbport/bbport_live_demo.c
+            integrations/native-ports/bbport/bbport_live_demo.c \
+            integrations/native-ports/quick/plane_b_smoke.c
           gcc -std=c99 -pedantic -Wall -Wextra -Werror -I../onehundo-protocol/include -x c -fsyntax-only \
             integrations/native-ports/quick/onehundo_quick.h
 
