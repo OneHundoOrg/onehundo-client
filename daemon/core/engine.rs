@@ -1058,12 +1058,11 @@ impl DaemonEngine {
         }
         let mut dirs = self.list_watch_overrides();
         let active_procs = self.detected_processes.lock().unwrap().clone();
-        let (extra_globs, pack_watch_dirs, has_longshot_pack) = {
+        let (extra_globs, pack_watch_dirs) = {
             let packs = self.packs.lock().unwrap();
             (
                 packs.all_watch_file_globs(),
                 resolve_pack_watch_dirs_with_home(&packs, self.config.watch_home_override.as_deref()),
-                packs.get(LONGSHOT_PACK_GAME_ID).is_some(),
             )
         };
         for runtime_dir in discover_process_observation_dirs_with_globs(&active_procs, &extra_globs) {
@@ -1095,7 +1094,10 @@ impl DaemonEngine {
             if !seen_files.insert(file_path.clone()) {
                 continue;
             }
-            let game_id = owning_game_id_for_save(&file_path, game_id, has_longshot_pack);
+            let game_id = {
+                let packs = self.packs.lock().unwrap();
+                resolve_save_owner(&packs, &file_path, game_id)
+            };
             match self.import_plane_c_path(&file_path, game_id, None, false) {
                 Ok(summary) => {
                     out.imported += summary.imported;
@@ -2275,29 +2277,21 @@ fn is_shared_multi_game_dir(resolved_dir: &Path) -> bool {
 }
 
 /// Pack that owns the achievement-id space emitted by the native Longshot `progress.sav` importer.
-const LONGSHOT_PACK_GAME_ID: &str = "nintendo.oot.longshot.pc";
-
-fn is_longshot_save_name(path_or_glob: &str) -> bool {
-    path_or_glob.to_ascii_lowercase().contains("progress.sav")
-}
-
-/// Longshot binary saves are always parsed by `longshot.rs`, whose `a01`..`a13` ids belong to the
-/// `nintendo.oot.longshot.pc` pack. Other packs that merely match the Longshot executable (e.g. the
-/// multi-fork `nintendo.oot.forks` pack) use a different id layout, so they must never own these files.
-fn owning_game_id_for_save(
+/// Resolve save-file ownership generically through `PackRegistry::match_pack` (`SavePathGlob`),
+/// falling back to the watch root's `canonical_game_id` when no pack matcher claims the path.
+fn resolve_save_owner(
+    packs: &PackRegistry,
     file: &Path,
     watch_game_id: Option<String>,
-    has_longshot_pack: bool,
 ) -> Option<String> {
-    let is_progress_sav = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("progress.sav"));
-    if has_longshot_pack && is_progress_sav {
-        Some(LONGSHOT_PACK_GAME_ID.to_string())
-    } else {
-        watch_game_id
-    }
+    let save_path = file.to_string_lossy().to_string();
+    packs
+        .match_pack(&MatchQuery {
+            save_path: Some(save_path),
+            ..Default::default()
+        })
+        .map(|(_, matched)| matched.canonical_game_id)
+        .or(watch_game_id)
 }
 
 pub fn resolve_pack_watch_dirs_with_home(
@@ -2305,7 +2299,6 @@ pub fn resolve_pack_watch_dirs_with_home(
     home_override: Option<&Path>,
 ) -> Vec<WatchedObservationDir> {
     let current_os = std::env::consts::OS;
-    let has_longshot_pack = packs.get(LONGSHOT_PACK_GAME_ID).is_some();
     let mut resolved_order: Vec<PathBuf> = Vec::new();
     let mut owners: HashMap<PathBuf, Option<String>> = HashMap::new();
 
@@ -2320,11 +2313,7 @@ pub fn resolve_pack_watch_dirs_with_home(
             if !watch_os_matches(&wp.os, current_os) {
                 continue;
             }
-            let effective_gid = if has_longshot_pack && is_longshot_save_name(&wp.path_glob) {
-                LONGSHOT_PACK_GAME_ID
-            } else {
-                pack.manifest.canonical_game_id.as_str()
-            };
+            let effective_gid = pack.manifest.canonical_game_id.as_str();
 
             for dir in resolve_watch_path_glob_with_home(&wp.path_glob, home_override) {
                 let canon = std::fs::canonicalize(&dir).unwrap_or(dir);
@@ -2391,31 +2380,50 @@ mod tests {
     }
 
     #[test]
-    fn longshot_progress_sav_is_always_owned_by_longshot_pack() {
+    fn save_ownership_resolves_via_pack_matchers() {
+        let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
+        let mut full_reg = PackRegistry::new();
+        full_reg.load_pack_file(&packs_dir.join("nintendo.oot.longshot.pc.onehundo")).unwrap();
+        full_reg.load_pack_file(&packs_dir.join("nintendo.oot.forks.onehundo")).unwrap();
+
         let sav = Path::new("/saves/save/uid/slot_01/progress.sav");
-        // Process-discovered dir attributed to the multi-fork pack must not steal Longshot saves.
+        // Matches Longshot via `save_path_glob` instead of any hardcoded pack id.
         assert_eq!(
-            owning_game_id_for_save(sav, Some("nintendo.oot.switch2".into()), true).as_deref(),
-            Some(LONGSHOT_PACK_GAME_ID)
+            resolve_save_owner(&full_reg, sav, Some("nintendo.oot.switch2".into())).as_deref(),
+            Some("nintendo.oot.longshot.pc")
         );
         assert_eq!(
-            owning_game_id_for_save(sav, None, true).as_deref(),
-            Some(LONGSHOT_PACK_GAME_ID)
+            resolve_save_owner(&full_reg, sav, None).as_deref(),
+            Some("nintendo.oot.longshot.pc")
         );
-        // Without the Longshot pack installed, keep the watch root's owner.
+        // Without the claiming pack installed, keep the watch root's owner.
+        let forks_only = {
+            let mut r = PackRegistry::new();
+            r.load_pack_file(&packs_dir.join("nintendo.oot.forks.onehundo")).unwrap();
+            r
+        };
         assert_eq!(
-            owning_game_id_for_save(sav, Some("nintendo.oot.switch2".into()), false).as_deref(),
+            resolve_save_owner(&forks_only, sav, Some("nintendo.oot.switch2".into())).as_deref(),
             Some("nintendo.oot.switch2")
         );
-        // Non-Longshot saves keep their watch root's owner.
+        // Non-Longshot saves resolve cleanly to `nintendo.oot.switch2` or watch fallback.
         assert_eq!(
-            owning_game_id_for_save(
+            resolve_save_owner(
+                &full_reg,
                 Path::new("/soh/Save/file1.sav"),
                 Some("nintendo.oot.switch2".into()),
-                true
             )
             .as_deref(),
             Some("nintendo.oot.switch2")
+        );
+        assert_eq!(
+            resolve_save_owner(
+                &full_reg,
+                Path::new("/custom/game/unknown_save.bin"),
+                Some("custom.game".into()),
+            )
+            .as_deref(),
+            Some("custom.game")
         );
     }
 

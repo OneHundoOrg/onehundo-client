@@ -256,3 +256,45 @@ fn launcher_scoped_executable_matchers_need_their_launcher() {
         .expect("unscoped executable matcher still matches");
     assert_eq!(lp.manifest.pack_id, "nintendo.oot.longshot.pc");
 }
+
+
+#[test]
+fn manifest_supports_oap_edition_and_achievement_ids() {
+    let manifest = r#"{
+      "manifest_version": "0.1.0",
+      "pack_id": "test.oap.mapped",
+      "canonical_game_id": "test.oap.game",
+      "oap_edition_id": "steam-test-oap-edition",
+      "title": "Mapped Pack",
+      "matchers": [{"matcher_type": "build_id", "value": "mapped-1.0"}],
+      "profiles": {"semantic": {"enabled": true, "producer_ids": ["mapped_prod"]}},
+      "achievements": [{
+        "canonical_achievement_id": "ach_one",
+        "oap_achievement_id": "STEAM_ACH_001",
+        "title": "One",
+        "description": "Test",
+        "points": 10,
+        "supported_modes": ["STANDARD"],
+        "minimum_trust_tier": "LOCAL"
+      }]
+    }"#;
+    let loaded = load_pack_from_zip_bytes(
+        &common::build_test_zip(&[("manifest.json", manifest.as_bytes(), 0o100644 << 16)]),
+        "mapped.onehundo",
+    )
+    .expect("manifest with oap_edition_id and oap_achievement_id should validate");
+    assert_eq!(loaded.manifest.oap_edition_id.as_deref(), Some("steam-test-oap-edition"));
+    assert_eq!(loaded.mapped_oap_edition.as_deref(), Some("steam-test-oap-edition"));
+    assert_eq!(
+        loaded.manifest.achievements[0].oap_achievement_id.as_deref(),
+        Some("STEAM_ACH_001")
+    );
+
+    let bad_manifest = manifest.replace("steam-test-oap-edition", "Bad..Edition");
+    let err = load_pack_from_zip_bytes(
+        &common::build_test_zip(&[("manifest.json", bad_manifest.as_bytes(), 0o100644 << 16)]),
+        "bad.onehundo",
+    )
+    .unwrap_err();
+    assert!(err.contains("oap_edition_id"), "unexpected error: {err}");
+}

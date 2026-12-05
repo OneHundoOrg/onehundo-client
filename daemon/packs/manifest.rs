@@ -150,6 +150,8 @@ pub struct ProfilesBlock {
 #[serde(deny_unknown_fields)]
 pub struct AchievementDefinition {
     pub canonical_achievement_id: String,
+    #[serde(default)]
+    pub oap_achievement_id: Option<String>,
     pub title: String,
     pub description: String,
     pub points: u32,
@@ -195,6 +197,8 @@ pub struct PackManifest {
     #[serde(default)]
     pub pack_version: Option<String>,
     pub canonical_game_id: String,
+    #[serde(default)]
+    pub oap_edition_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub authors: Vec<String>,
@@ -510,7 +514,42 @@ impl LoadedPack {
     }
 }
 
+fn is_valid_oap_edition_id(s: &str) -> bool {
+    if s.is_empty() || s.len() > 120 {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if !matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
+        || !matches!(bytes[bytes.len() - 1], b'a'..=b'z' | b'0'..=b'9')
+    {
+        return false;
+    }
+    let mut prev_sep = false;
+    for &b in bytes {
+        if matches!(b, b'a'..=b'z' | b'0'..=b'9') {
+            prev_sep = false;
+        } else if matches!(b, b'.' | b'_' | b'-') {
+            if prev_sep {
+                return false;
+            }
+            prev_sep = true;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn derive_mapped_oap_edition(manifest: &PackManifest) -> Option<String> {
+    if let Some(edition_id) = manifest
+        .oap_edition_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(edition_id.to_string());
+    }
+    // Legacy fallback mappings for signed Stage 1 packs published prior to manifest `oap_edition_id`.
     if manifest.canonical_game_id == "sony.bloodborne"
         || manifest
             .matchers
@@ -573,6 +612,11 @@ pub fn validate_and_parse_manifest(
             "invalid canonical_game_id '{}'",
             manifest.canonical_game_id
         ));
+    }
+    if let Some(edition_id) = &manifest.oap_edition_id {
+        if !is_valid_oap_edition_id(edition_id) {
+            return Err(format!("invalid oap_edition_id '{}'", edition_id));
+        }
     }
     if manifest.title.trim().is_empty() || manifest.title.len() > 200 {
         return Err("manifest title must be 1..=200 chars".into());
@@ -646,6 +690,17 @@ pub fn validate_and_parse_manifest(
                 "achievements[{}].canonical_achievement_id '{}' invalid",
                 idx, ach.canonical_achievement_id
             ));
+        }
+        if let Some(oap_ach_id) = &ach.oap_achievement_id {
+            if oap_ach_id.is_empty()
+                || oap_ach_id.chars().count() > 200
+                || oap_ach_id.chars().any(char::is_whitespace)
+            {
+                return Err(format!(
+                    "achievements[{}].oap_achievement_id '{}' invalid",
+                    idx, oap_ach_id
+                ));
+            }
         }
         if ach.points > 1000 {
             return Err(format!("achievements[{}].points exceeds 1000", idx));
