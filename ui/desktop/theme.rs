@@ -77,7 +77,8 @@ pub fn apply_grid_theme(ctx: &egui::Context) {
         visuals.window_fill = SURFACE;
         visuals.extreme_bg_color = PAPER;
         visuals.faint_bg_color = SURFACE;
-        visuals.code_bg_color = SURFACE_2;
+        visuals.code.bg_color = SURFACE_2;
+        visuals.code.corner_radius = CornerRadius::ZERO;
         visuals.override_text_color = Some(INK);
         // Links are ink, selection a neutral step: Gilt means Mastered only (DESIGN.md §2).
         visuals.hyperlink_color = INK;
