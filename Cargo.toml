@@ -23,7 +23,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ed25519-dalek = { version = "3.0", default-features = false }
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
 
