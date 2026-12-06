@@ -32,7 +32,7 @@ fn load_repo_registry() -> PackRegistry {
     let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
     let mut reg = PackRegistry::new();
     let count = reg.discover_in_dir(&packs_dir);
-    assert!(count >= 28, "expected >= 28 packs, got {}", count);
+    assert!(count >= 27, "expected >= 27 packs, got {}", count);
     assert!(
         reg.load_errors().is_empty(),
         "unexpected pack load errors: {:?}",
@@ -229,9 +229,11 @@ fn ship_of_harkinian_json_rules_unlock_idempotency_and_switch2_fallback() {
 
 fn build_sm64_eeprom_slot0(big_endian: bool, full_120: bool) -> Vec<u8> {
     let mut buf = vec![0u8; 0x38];
-    // 0x08..0x0C: flags (caps bits 1..3 = 0x0E; Bowser keys bits 4..5 = 0x30; Toad/MIPS bits 24..28 = 0x1F000000)
+    // 0x08..0x0C: flags (decomp save_file.h). A finished file has used both keys: HAVE_KEY_1/2
+    // (0x10/0x20) are cleared and UNLOCKED_BASEMENT/UPSTAIRS_DOOR (0x40/0x80) set. Caps 0x0E,
+    // moat drained 0x200, 50-star door 0x100000, Toad/MIPS stars 0x1F000000.
     let flags: u32 = if full_120 {
-        0x1F00_003E
+        0x1F10_02CE
     } else {
         0x0000_0002 // only Wing Cap switch + no Bowser keys
     };
@@ -283,7 +285,9 @@ fn super_mario_64_eeprom_binary_le_be_srm_and_corrupt_magic() {
     let sm64_pack = reg
         .get("nintendo.sm64.recomp")
         .expect("nintendo.sm64.recomp pack must exist");
-    assert_eq!(sm64_pack.manifest.pack_version.as_deref(), Some("0.2.0"));
+    assert_eq!(sm64_pack.manifest.pack_version.as_deref(), Some("0.3.0"));
+    assert_eq!(sm64_pack.manifest.achievements.len(), 26);
+    let every_sm64: Vec<&str> = sm64_pack.manifest.achievements.iter().map(|a| a.canonical_achievement_id.as_str()).collect();
 
     let save_dir = dir.join("sm64_saves");
     fs::create_dir_all(&save_dir).unwrap();
@@ -312,26 +316,16 @@ fn super_mario_64_eeprom_binary_le_be_srm_and_corrupt_magic() {
         .import_plane_c_path(&pc_bin, None, None, false)
         .expect("import SM64 PC binary save");
     assert_eq!(full_res.source_kind, "declarative_save");
-    assert_eq!(full_res.imported, 8); // 5 achievements + 3 stats
+    assert_eq!(full_res.imported, 29); // 26 achievements + 3 stats
     assert_eq!(full_res.deduplicated, 0);
 
-    assert_plane_c_local_provenance(
-        &engine,
-        "nintendo.super_mario_64",
-        &[
-            "ach_first_star",
-            "ach_all_caps",
-            "ach_bowser_keys",
-            "ach_castle_secrets",
-            "ach_120_stars",
-        ],
-    );
+    assert_plane_c_local_provenance(&engine, "nintendo.super_mario_64", &every_sm64);
     {
         let db = engine.db.lock().unwrap();
         let stats = list_stats(&db, Some("nintendo.super_mario_64")).unwrap();
         assert_eq!(
             stats.iter().find(|s| s.stat_key == "save_flags").unwrap().int_value,
-            Some(0x1F00_003E)
+            Some(0x1F10_02CE)
         );
         assert_eq!(
             stats.iter().find(|s| s.stat_key == "bob_coin_score").unwrap().int_value,
@@ -348,7 +342,7 @@ fn super_mario_64_eeprom_binary_le_be_srm_and_corrupt_magic() {
         .import_plane_c_path(&pc_bin, None, None, false)
         .unwrap();
     assert_eq!(dup_res.imported, 0);
-    assert_eq!(dup_res.deduplicated, 8);
+    assert_eq!(dup_res.deduplicated, 29);
 
     // Step 4: Big-endian N64 save & RetroArch `.srm`
     let n64_dir = dir.join("n64_be");
@@ -368,7 +362,7 @@ fn super_mario_64_eeprom_binary_le_be_srm_and_corrupt_magic() {
             .iter()
             .filter(|r| r.record_kind == "ACHIEVEMENT_EVIDENCE")
             .count(),
-        5
+        26
     );
 
     let srm_path = n64_dir.join("Super Mario 64 (USA).srm");
@@ -386,7 +380,20 @@ fn super_mario_64_eeprom_binary_le_be_srm_and_corrupt_magic() {
             .iter()
             .filter(|r| r.record_kind == "ACHIEVEMENT_EVIDENCE")
             .count(),
-        5
+        26
+    );
+
+    // Step 4b: keys still held (doors not yet opened) count for the Bowser achievements too.
+    let mut held = build_sm64_eeprom_slot0(false, false);
+    held[0x08..0x0C].copy_from_slice(&0x0000_0030u32.to_le_bytes());
+    let held_path = dir.join("held_keys/sm64_save_file.bin");
+    fs::create_dir_all(held_path.parent().unwrap()).unwrap();
+    fs::write(&held_path, &held).unwrap();
+    let held_eval = evaluate_save_file_with_pack(sm64_pack, Some(held_path.parent().unwrap()), &held_path, &ImportOptions::default()).unwrap();
+    let held_achs: BTreeSet<&str> = held_eval.records.iter().filter(|r| r.record_kind == "ACHIEVEMENT_EVIDENCE").map(|r| r.key.as_str()).collect();
+    assert_eq!(
+        held_achs,
+        BTreeSet::from(["ach_first_star", "ach_bowser_keys", "ach_bowser_dark_world", "ach_bowser_fire_sea"])
     );
 
     // Step 5: Corrupted magic must emit zero achievements
@@ -501,67 +508,28 @@ fn bloodborne_sprj0005_userdata_binary_and_spectator_isolation() {
 }
 
 #[test]
-fn opengoal_jak1_binary_and_unverified_template_guard() {
+fn opengoal_jak1_reads_no_unverified_save_layout_and_templates_stay_inert() {
     let (dir, engine) = init_engine_with_repo_packs("flagship_jak1");
     let reg = load_repo_registry();
 
+    // Jak 1 0.3.0 dropped the old `OGJ1` rules: that layout was never checked against a real
+    // OpenGOAL save. Its observation profile is off, so such a file unlocks nothing.
+    let jak1_pack = reg.get("opengoal.jak1.starter").expect("opengoal.jak1.starter pack");
+    assert_eq!(jak1_pack.manifest.pack_version.as_deref(), Some("0.3.0"));
+    assert!(jak1_pack.save_watchers.is_empty());
+    assert!(!jak1_pack.manifest.profiles.observation.as_ref().expect("observation profile").enabled);
     let jak1_dir = dir.join("OpenGOAL/jak1/saves");
     fs::create_dir_all(&jak1_dir).unwrap();
     let jak1_save = jak1_dir.join("jak1_slot0.bin");
-
     let mut jak1_buf = vec![0u8; 64];
     jak1_buf[0x00..0x04].copy_from_slice(b"OGJ1");
-    jak1_buf[0x04..0x08].copy_from_slice(&0x68u32.to_le_bytes()); // SAVE_VERSION 104
-    jak1_buf[0x10..0x14].copy_from_slice(&101u32.to_le_bytes()); // power_cells
-    jak1_buf[0x14..0x18].copy_from_slice(&2000u32.to_le_bytes()); // precursor_orbs
-    jak1_buf[0x18..0x1C].copy_from_slice(&112u32.to_le_bytes()); // scout_flies
+    jak1_buf[0x10..0x14].copy_from_slice(&101u32.to_le_bytes());
     fs::write(&jak1_save, &jak1_buf).unwrap();
-
-    // Auto-resolve pack from save path (`canonical_game_id: None`)
-    let res = engine
-        .import_plane_c_path(&jak1_save, None, None, false)
-        .expect("import OpenGOAL Jak 1 save");
-    assert_eq!(res.source_kind, "declarative_save");
-    assert_eq!(res.imported, 7); // 4 achievements + 3 stats
-    assert_eq!(res.deduplicated, 0);
-
-    assert_plane_c_local_provenance(
-        &engine,
-        "opengoal.jak_and_daxter",
-        &[
-            "ach_power_cell_1",
-            "ach_101_cells",
-            "ach_all_scout_flies",
-            "ach_precursor_orbs_2000",
-        ],
-    );
-    {
-        let db = engine.db.lock().unwrap();
-        let stats = list_stats(&db, Some("opengoal.jak_and_daxter")).unwrap();
-        assert_eq!(
-            stats.iter().find(|s| s.stat_key == "power_cells").unwrap().int_value,
-            Some(101)
-        );
-        assert_eq!(
-            stats
-                .iter()
-                .find(|s| s.stat_key == "precursor_orbs")
-                .unwrap()
-                .int_value,
-            Some(2000)
-        );
-        assert_eq!(
-            stats.iter().find(|s| s.stat_key == "scout_flies").unwrap().int_value,
-            Some(112)
-        );
+    let jak1_eval = evaluate_save_file_with_pack(jak1_pack, Some(&jak1_dir), &jak1_save, &ImportOptions::default()).unwrap();
+    assert!(jak1_eval.records.is_empty(), "no verified Jak 1 save layout: nothing to read");
+    if let Ok(res) = engine.import_plane_c_path(&jak1_save, Some("opengoal.jak_and_daxter".into()), None, false) {
+        assert_eq!(res.imported, 0);
     }
-
-    // Idempotent re-import
-    let dup = engine
-        .import_plane_c_path(&jak1_save, Some("opengoal.jak_and_daxter".into()), None, false)
-        .unwrap();
-    assert_eq!(dup.imported, 0);
-    assert_eq!(dup.deduplicated, 7);
 
     // Unverified Stage 1 pack (Jak II) stays placeholder_template: true and must emit 0 unlocks
     let jak2_pack = reg

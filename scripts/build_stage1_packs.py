@@ -10,6 +10,11 @@ Invariants enforced:
 - Flagship targets (Ship of Harkinian OoT, Super Mario 64, Bloodborne SPRJ0005,
   OpenGOAL Jak 1, RetroArch Multi-Core) ship real declarative `save_rules`; remaining
   unverified save formats keep `placeholder_template: true` + `format: "template"`.
+
+The archives in packs/ are authoritative and are patched surgically (AGENTS.md §8); this script is
+history. Since 2026-12-06 the Super Mario 64 (0.3.0), Jak 1 (0.3.0), Majora's Mask, Star Fox 64 and
+Sonic Unleashed (0.2.0) archives no longer match it, and the speculative GTA VI pack is gone.
+Never re-run it over packs/.
 """
 
 from __future__ import annotations
@@ -258,51 +263,6 @@ def build_all() -> list[Path]:
                     }
                 ],
             },
-        },
-    ))
-
-    # 2. Grand Theft Auto VI (ScarlettPort / console / PC slots)
-    created.append(write_onehundo(
-        "rockstar.gta6.onehundo",
-        {
-            "manifest.json": {
-                "manifest_version": "0.1.0",
-                "pack_id": "rockstar.gta6.starter",
-                "pack_version": "0.1.0",
-                "canonical_game_id": "rockstar.gta6",
-                "title": "Grand Theft Auto VI",
-                "authors": ["OneHundoOrg"],
-                "matchers": [
-                    {"matcher_type": "recomp_game_id", "algorithm": "exact", "value": "scarlettport", "os": "any"},
-                    {"matcher_type": "executable", "algorithm": "glob", "value": "*ScarlettPort*", "os": "any"},
-                    {"matcher_type": "executable", "algorithm": "glob", "value": "*GTA6*", "os": "any"},
-                    {"matcher_type": "save_path_glob", "algorithm": "glob", "value": "**/SGTA6*", "os": "any"},
-                ],
-                "profiles": {
-                    "semantic": {"enabled": True, "producer_ids": ["scarlettport_runtime"]},
-                    "observation": {
-                        "enabled": True,
-                        "rules_file": "rules/save.json",
-                        "sources": [{"source_type": "save_file", "evidence_class": "LOCALLY_OBSERVED", "file_glob": "**/SGTA6*"}],
-                        "watch_paths": [
-                            {"os": "windows", "path_glob": "%USERPROFILE%/Documents/Rockstar Games/GTA VI/Profiles/*"},
-                            {"os": "linux", "path_glob": "~/.local/share/ScarlettPort/saves/*"},
-                            {"os": "steamos", "path_glob": "~/.local/share/ScarlettPort/saves/*"},
-                        ],
-                    },
-                },
-                "achievements": [
-                    ach("ach_welcome_leonida", "Welcome to Leonida", "Complete the opening prologue.", 15),
-                    ach("ach_career_criminal", "Career Criminal", "Reach 100% completion.", 100),
-                ],
-            },
-            "rules/save.json": tmpl_save_doc(
-                "rockstar.gta6",
-                "gta6_slot_template",
-                "**/SGTA6*",
-                "save_file",
-                "Placeholder save-slot template for ScarlettPort, console, and PC SGTA6* saves; binary offsets are intentionally unpopulated until verified save dumps exist.",
-            ),
         },
     ))
 

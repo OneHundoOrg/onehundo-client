@@ -216,7 +216,7 @@ fn enforces_deterministic_matcher_precedence() {
 fn launcher_scoped_executable_matchers_need_their_launcher() {
     let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
     let mut reg = PackRegistry::new();
-    assert!(reg.discover_in_dir(&packs_dir) >= 28);
+    assert!(reg.discover_in_dir(&packs_dir) >= 27);
 
     // OpenGOAL packs scope their `gk` executable matcher to the `opengoal` launcher.
     for exe in ["pkgkitd", "/usr/libexec/pkgkitd", "gk", "gkrellm"] {

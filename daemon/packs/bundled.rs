@@ -240,7 +240,7 @@ mod tests {
         for order in [[dirs.bundled(), dirs.data()], [dirs.data(), dirs.bundled()]] {
             let mut reg = PackRegistry::new();
             order.iter().for_each(|dir| assert!(reg.discover_in_dir(dir) >= 3));
-            for (id, version) in [("jak1", "0.2.1"), ("jak2", "0.1.1"), ("jak3", "0.1.1")] {
+            for (id, version) in [("jak1", "0.3.0"), ("jak2", "0.1.1"), ("jak3", "0.1.1")] {
                 let pack = reg.get(&format!("opengoal.{id}.starter")).unwrap();
                 assert_eq!(pack.manifest.pack_version.as_deref(), Some(version), "{id}");
             }
@@ -258,7 +258,7 @@ mod tests {
     fn an_unsigned_copy_that_is_not_older_is_kept() {
         let jak1 = shipped().with_file_name(JAKS[0]);
         // Newer, the same version with the player's changes, and no version to compare.
-        for version in [Some("0.10.0"), Some("0.2.1"), Some("0.2.1-mine"), Some("junk"), None] {
+        for version in [Some("0.10.0"), Some("0.3.0"), Some("0.3.0-mine"), Some("junk"), None] {
             let dirs = dirs_with_jaks();
             let mine = unsigned_as(&jak1, version);
             fs::write(dirs.data().join("mine.onehundo"), &mine).unwrap();
