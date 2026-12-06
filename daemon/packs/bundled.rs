@@ -48,21 +48,28 @@ fn refresh_one(source: &Path, data_packs: &Path) -> Result<(), String> {
         return Ok(());
     }
     let target = data_packs.join(source.file_name().ok_or("no file name")?);
-    if let Ok(old) = fs::read(&target) {
+    write_pack(&bytes, &pack.manifest.pack_id, &target)
+}
+
+/// Writes a checked pack archive to `target` atomically, keeping a replaced copy of the same pack
+/// as `.bak`; refuses a `target` that holds another pack.
+pub(super) fn write_pack(bytes: &[u8], pack_id: &str, target: &Path) -> Result<(), String> {
+    let err = |e: std::io::Error| e.to_string();
+    if let Ok(old) = fs::read(target) {
         match load_pack_from_zip_bytes(&old, "installed") {
-            Ok(other) if other.manifest.pack_id != pack.manifest.pack_id => {
+            Ok(other) if other.manifest.pack_id != pack_id => {
                 return Err(format!("{} holds another pack", target.display()));
             }
             _ => {
-                fs::copy(&target, target.with_extension("onehundo.bak")).map_err(err)?;
+                fs::copy(target, target.with_extension("onehundo.bak")).map_err(err)?;
             }
         }
     }
-    fs::create_dir_all(data_packs).map_err(err)?;
+    fs::create_dir_all(target.parent().ok_or("no parent directory")?).map_err(err)?;
     let tmp = target.with_extension(format!("{}.tmp", std::process::id()));
     let written = fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&tmp, &target));
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, target));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }

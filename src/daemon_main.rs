@@ -222,6 +222,7 @@ pub fn run(args: &[String]) {
     // Another data dir is left as it is found.
     if cfg.data_dir == default_data_dir() {
         refresh_data_packs(&bundled_packs_dirs(), &cfg.data_dir.join("packs"));
+        cfg.remote_pack_updates = true;
     }
 
     let engine = match DaemonEngine::initialize(cfg) {

@@ -44,7 +44,9 @@ pub struct DesktopBackend {
 
 impl DesktopBackend {
     pub fn connect_or_start_embedded() -> Result<Self, String> {
-        let cfg = desktop_default_config();
+        let mut cfg = desktop_default_config();
+        // The desktop always uses the default data dir: keep its packs current (protocol decision 0006).
+        cfg.remote_pack_updates = true;
         let lock_path = default_lock_path(&cfg.socket_path);
         let autostart_path = default_autostart_file_path();
 

@@ -29,6 +29,8 @@ use crate::observation::external_importers::{
     parse_observation_json_str, ImportOptions, ObservationImportSummary,
 };
 use crate::packs::matcher::{glob_matches, MatchQuery, PackMatchResult, PackRegistry};
+use crate::packs::remote::{install_from_index, PackIndex, PackUpdateSummary};
+use crate::sync::http::{http_get_pack_bytes, http_request};
 use crate::storage::journal::{open_and_init_db, query_journal_stats, record_frame_gap_db};
 use crate::storage::state::{list_encore_runs, list_stats, list_trophies};
 use crate::sync::client::{register_device, sync_pending_batch, SyncBatchSummary, TrustedUpgrade};
@@ -71,6 +73,10 @@ pub struct DaemonEngine {
     pub last_process_scan_at: Mutex<Option<String>>,
     pub last_watch_scan_at: Mutex<Option<String>>,
     pub started_at: Instant,
+    /// Packs named with `--pack`, loaded again over every registry reload.
+    pub extra_pack_paths: Mutex<Vec<PathBuf>>,
+    /// SHA-256 of index archives that failed a check this run (protocol decision 0006).
+    pub refused_pack_archives: Mutex<HashSet<String>>,
 }
 
 impl DaemonEngine {
@@ -156,6 +162,8 @@ impl DaemonEngine {
             last_process_scan_at: Mutex::new(None),
             last_watch_scan_at: Mutex::new(None),
             started_at: Instant::now(),
+            extra_pack_paths: Mutex::new(Vec::new()),
+            refused_pack_archives: Mutex::new(HashSet::new()),
         }))
     }
 
@@ -402,7 +410,60 @@ impl DaemonEngine {
 
     pub fn load_pack_path(&self, path: &Path) -> Result<String, String> {
         let mut packs = self.packs.lock().map_err(|_| "packs lock poisoned".to_string())?;
-        packs.load_pack_file(path)
+        let id = packs.load_pack_file(path)?;
+        self.extra_pack_paths.lock().unwrap().push(path.to_path_buf());
+        Ok(id)
+    }
+
+    /// Reads every pack directory again (and `--pack` packs, which still win) and swaps the
+    /// registry in whole, so a running game never sees half a reload.
+    pub fn reload_packs(&self) -> usize {
+        let mut packs = PackRegistry::for_config(&self.config.config_dir, self.config.trusted_keys_path.as_deref());
+        for dir in &self.config.packs_dirs {
+            if !dir.as_os_str().is_empty() {
+                packs.discover_in_dir(dir);
+            }
+        }
+        for path in self.extra_pack_paths.lock().unwrap().iter() {
+            if let Err(e) = packs.load_pack_file(path) {
+                crate::log_line!("[onehundod] Failed reloading pack '{}': {}", path.display(), e);
+            }
+        }
+        let count = packs.list().len();
+        *self.packs.lock().unwrap() = packs;
+        count
+    }
+
+    /// Fetches the platform's public pack index and installs newer trusted packs into
+    /// `<data_dir>/packs` (protocol decision 0006), then reloads the registry if any changed.
+    /// Needs no account; makes no request with `--offline` or without `remote_pack_updates`.
+    pub fn update_packs_from_platform(&self) -> Result<PackUpdateSummary, String> {
+        if !self.config.remote_pack_updates {
+            return Err("pack updates are off for this data directory".to_string());
+        }
+        let base_url = self.cloud_base_url()?;
+        let url = format!("{}/v1/packs/index", base_url.trim_end_matches('/'));
+        let resp = http_request("GET", &url, None, None, None)?;
+        if resp.status != 200 {
+            return Err(format!("pack index failed (HTTP {})", resp.status));
+        }
+        let index: PackIndex =
+            serde_json::from_str(&resp.body).map_err(|e| format!("invalid pack index JSON: {}", e))?;
+        let fetch = |u: &str| -> Result<Vec<u8>, String> {
+            let r = http_get_pack_bytes(u)?;
+            if r.status != 200 {
+                return Err(format!("pack download failed (HTTP {})", r.status));
+            }
+            Ok(r.body)
+        };
+        let summary = {
+            let mut refused = self.refused_pack_archives.lock().unwrap();
+            install_from_index(&index, &base_url, &self.config.data_dir.join("packs"), &mut refused, &fetch)
+        };
+        if !summary.installed.is_empty() {
+            self.reload_packs();
+        }
+        Ok(summary)
     }
 
     pub fn current_progression_mode(&self) -> ProgressionMode {

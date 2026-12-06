@@ -97,13 +97,18 @@ fn executable_matches(matcher_val: &str, query_val: &str) -> bool {
     q_base.eq_ignore_ascii_case(m_base)
 }
 
-fn is_trusted(pack: &LoadedPack) -> bool {
+pub(super) fn is_trusted(pack: &LoadedPack) -> bool {
     pack.verification.status == PackVerificationStatus::VerifiedTrustedKey
 }
 
 /// `X.Y.Z` as numbers; a pre-release or build suffix is ignored, anything else counts as oldest.
 pub(super) fn pack_version(pack: &LoadedPack) -> Option<[u64; 3]> {
-    let core = pack.manifest.pack_version.as_deref()?.split(['-', '+']).next()?;
+    parse_version(pack.manifest.pack_version.as_deref()?)
+}
+
+/// `MAJOR.MINOR.PATCH`, ignoring a pre-release or build suffix.
+pub(super) fn parse_version(version: &str) -> Option<[u64; 3]> {
+    let core = version.split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     let version = [parts.next()??, parts.next()??, parts.next()??];
     parts.next().is_none().then_some(version)

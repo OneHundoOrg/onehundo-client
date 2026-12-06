@@ -39,9 +39,21 @@ pub fn http_request(
 
 pub fn http_get_bytes(url: &str) -> Result<HttpBytesResponse, String> {
     if url.starts_with("http://") {
-        tcp_http_get_bytes(url)
+        tcp_http_get_bytes(url, "image/*,*/*;q=0.8")
     } else if url.starts_with("https://") {
-        curl_https_get_bytes(url)
+        curl_https_get_bytes(url, "image/*,*/*;q=0.8", true)
+    } else {
+        Err(format!("unsupported URL scheme in '{}'", url))
+    }
+}
+
+/// A pack archive (protocol decision 0006): no redirects, `https` only past loopback tests, and
+/// at most `MAX_HTTP_BYTES`. The caller checks the URL's host and the archive itself.
+pub fn http_get_pack_bytes(url: &str) -> Result<HttpBytesResponse, String> {
+    if url.starts_with("http://") {
+        tcp_http_get_bytes(url, "application/zip")
+    } else if url.starts_with("https://") {
+        curl_https_get_bytes(url, "application/zip", false)
     } else {
         Err(format!("unsupported URL scheme in '{}'", url))
     }
@@ -57,8 +69,8 @@ fn tcp_http_request(
     parse_http_response(&raw)
 }
 
-fn tcp_http_get_bytes(url: &str) -> Result<HttpBytesResponse, String> {
-    let raw = send_tcp_http_request("GET", url, None, None, "image/*,*/*;q=0.8")?;
+fn tcp_http_get_bytes(url: &str, accept: &str) -> Result<HttpBytesResponse, String> {
+    let raw = send_tcp_http_request("GET", url, None, None, accept)?;
     parse_http_bytes_response(&raw)
 }
 
@@ -287,25 +299,30 @@ fn curl_https_request(
     })
 }
 
-fn curl_https_get_bytes(url: &str) -> Result<HttpBytesResponse, String> {
+fn curl_https_get_bytes(url: &str, accept: &str, follow_redirects: bool) -> Result<HttpBytesResponse, String> {
     let mut cfg = String::new();
-    cfg.push_str("silent\nshow-error\nlocation\nmax-redirs = 5\n");
+    cfg.push_str("silent\nshow-error\n");
+    if follow_redirects {
+        cfg.push_str("location\nmax-redirs = 5\n");
+    } else {
+        cfg.push_str(&format!("proto = \"=https\"\nmax-filesize = {}\n", MAX_HTTP_BYTES));
+    }
     cfg.push_str("request = \"GET\"\n");
     cfg.push_str(&format!("url = \"{}\"\n", url.replace('"', "\\\"")));
-    cfg.push_str("header = \"Accept: image/*,*/*;q=0.8\"\n");
+    cfg.push_str(&format!("header = \"Accept: {}\"\n", accept));
     cfg.push_str(
         "write-out = \"\\n__OH_STATUS__:%{http_code}\\n__OH_CT__:%{content_type}\"\n",
     );
 
     let mut cmd = Command::new("curl");
-    cmd.args(["--config", "-"])
+    cmd.args(["-q", "--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("failed to spawn curl for HTTPS icon fetch: {}", e))?;
+        .map_err(|e| format!("failed to spawn curl for HTTPS binary GET: {}", e))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(cfg.as_bytes())
