@@ -198,8 +198,23 @@ pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     .map_err(|e| format!("failed to initialize SQLite schema: {}", e))?;
     migrate_event_journal_trust_columns(&conn)?;
     migrate_trophy_state_trusted_column(&conn)?;
+    migrate_observation_idempotency_keys(&conn)?;
 
     Ok(conn)
+}
+
+/// Releases before 0.1.8 queued Plane C imports as `obs:<session_id>:<sequence_number>`, which
+/// the platform rejects. Unsent rows take the contract's key; sent ones keep the key the platform
+/// recorded (it dedupes on producer, session and sequence, so resending them changes nothing).
+fn migrate_observation_idempotency_keys(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "UPDATE event_journal
+            SET idempotency_key = producer_id || ':' || session_id || ':' || sequence_number
+          WHERE idempotency_key LIKE 'obs:%' AND sync_state <> 'SYNCED'",
+        [],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("failed migrating observation idempotency keys: {}", e))
 }
 
 /// Journals created before trust classification lack its two columns; old rows stay

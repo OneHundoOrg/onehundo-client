@@ -364,7 +364,8 @@ pub fn import_observation_records_with_source(
         // Queue OBSERVATION_IMPORT in event_journal outbox with strict provenance.
         // For ACHIEVEMENT_EVIDENCE, platform treats int_value != 0 as unlock when matching a pack key.
         let seq = 1i64;
-        let idemp = format!("obs:{}:{}", rec.observation_id, seq);
+        // The platform rejects any other shape (`<producer_id>:<session_id>:<sequence_number>`).
+        let idemp = format!("{}:{}:{}", rec.observer_id, rec.observation_id, seq);
         let occurred_at = rec
             .source_timestamp
             .as_deref()
