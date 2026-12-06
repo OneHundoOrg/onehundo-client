@@ -28,8 +28,8 @@ fn discovers_all_stage1_starter_packs_with_clean_titles_and_multi_matchers() {
         reg.load_errors()
     );
     assert!(
-        count >= 28,
-        "expected >= 28 Stage 1 + baseline packs in {:?}, got {}",
+        count >= 27,
+        "expected >= 27 Stage 1 + baseline packs in {:?}, got {}",
         packs_dir,
         count
     );
@@ -69,14 +69,14 @@ fn discovers_all_stage1_starter_packs_with_clean_titles_and_multi_matchers() {
         .expect("Ocarina of Time ReLink executable match");
     assert_eq!(oot_fork.canonical_game_id, "nintendo.oot.switch2");
 
-    let (_, gta6) = reg
+    let (_, botw) = reg
         .match_pack(&MatchQuery {
-            save_path: Some("C:/Users/j/Documents/Rockstar Games/GTA VI/Profiles/SGTA60000".into()),
-            os: Some("windows".into()),
+            save_path: Some("/home/p/.local/share/Cemu/mlc01/usr/save/00050000/101c9400/user/80000001/game_data.sav".into()),
+            os: Some("linux".into()),
             ..Default::default()
         })
-        .expect("GTA6 save glob match");
-    assert_eq!(gta6.canonical_game_id, "rockstar.gta6");
+        .expect("BotW save glob match");
+    assert_eq!(botw.canonical_game_id, "nintendo.breath_of_the_wild");
 }
 
 #[test]

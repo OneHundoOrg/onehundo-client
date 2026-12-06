@@ -361,8 +361,11 @@ pub fn evaluate_and_commit_plane_b(
     })
 }
 
-fn find_unlock_rule<'a>(rules: &'a [SemanticRule], ach_id: &str) -> Option<&'a SemanticRule> {
-    rules
-        .iter()
-        .find(|r| r.event == "UNLOCK_REQUEST" && r.achievement_id == ach_id)
+/// The `UNLOCK_REQUEST` rule an event key selects. A rule with a `key` is an alias: an event with
+/// that key unlocks the rule's `achievement_id` (so a retired id, like bbport's `d01`, still lands on
+/// its achievement). A rule without one matches its own `achievement_id`.
+fn find_unlock_rule<'a>(rules: &'a [SemanticRule], event_key: &str) -> Option<&'a SemanticRule> {
+    rules.iter().find(|r| {
+        r.event == "UNLOCK_REQUEST" && r.key.as_deref().unwrap_or(r.achievement_id.as_str()) == event_key
+    })
 }
