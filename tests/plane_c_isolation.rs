@@ -135,6 +135,12 @@ fn imports_protocol_observation_fixture_and_isolates_from_evaluators() {
     assert!(outbox.iter().all(|e| e.event_kind == "OBSERVATION_IMPORT"));
     assert_eq!(outbox[0].evidence_class, "LOCALLY_OBSERVED");
     assert_eq!(outbox[1].evidence_class, "PLATFORM_CONFIRMED");
+    for e in &outbox {
+        assert_eq!(
+            e.idempotency_key,
+            format!("{}:{}:{}", e.producer_id, e.session_id, e.sequence_number)
+        );
+    }
 
     let trophies = list_trophies(&db, None).unwrap();
     assert_eq!(trophies.len(), 1);
@@ -855,5 +861,40 @@ fn bbport_trophies_jsonl_maps_psn_ids_deduplicates_earliest_and_preserves_null_t
     assert_eq!(poll2.imported, 0);
     assert_eq!(poll2.deduplicated, 2);
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reopening_journal_rewrites_unsent_legacy_observation_keys_only() {
+    use onehundo_client::storage::journal::open_and_init_db;
+    let dir = common::temp_test_dir("plane_c_legacy_keys");
+    let db_path = dir.join("journal.db");
+    {
+        let conn = open_and_init_db(&db_path).expect("open journal");
+        for (session, state) in [("s-pending", "PENDING"), ("s-synced", "SYNCED")] {
+            conn.execute(
+                "INSERT INTO event_journal (producer_id, session_id, sequence_number, idempotency_key,
+                    canonical_game_id, event_kind, key, occurred_at, progression_mode, trust_tier,
+                    evidence_class, verification_state, raw_payload, sync_state, created_at)
+                 VALUES ('plane_c.longshot_save', ?1, 1, 'obs:' || ?1 || ':1', 'nintendo.oot.longshot.pc',
+                    'OBSERVATION_IMPORT', 'a04', '2026-12-06T21:53:40Z', 'STANDARD', 'LOCAL',
+                    'LOCALLY_OBSERVED', 'UNVERIFIED', '{}', ?2, 0)",
+                rusqlite::params![session, state],
+            )
+            .unwrap();
+        }
+    }
+    let conn = open_and_init_db(&db_path).expect("reopen journal");
+    let key = |session: &str| -> String {
+        conn.query_row(
+            "SELECT idempotency_key FROM event_journal WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(key("s-pending"), "plane_c.longshot_save:s-pending:1");
+    assert_eq!(key("s-synced"), "obs:s-synced:1");
+    drop(conn);
     let _ = fs::remove_dir_all(&dir);
 }
