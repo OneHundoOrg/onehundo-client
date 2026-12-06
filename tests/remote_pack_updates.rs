@@ -1,0 +1,154 @@
+//! Pack updates from the platform's public index (protocol decision 0006), against a mock platform.
+
+mod common;
+
+use onehundo_client::core::config::DaemonConfig;
+use onehundo_client::core::engine::DaemonEngine;
+use onehundo_client::core::types::sha256_hex;
+use onehundo_client::packs::signature::PackVerificationStatus;
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+type Routes = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+type Hits = Arc<Mutex<HashMap<String, usize>>>;
+
+/// Serves `routes` (200, or 404 for any other path) and counts requests per path.
+fn mock_platform(routes: Routes, hits: Hits) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8_lossy(&buf).to_string();
+            let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+            *hits.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+            let body = routes.lock().unwrap().get(&path).cloned();
+            let (status, body) = match body {
+                Some(b) => ("200 OK", b),
+                None => ("404 Not Found", b"{}".to_vec()),
+            };
+            let _ = write!(stream, "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", status, body.len());
+            let _ = stream.write_all(&body);
+        }
+    });
+    format!("http://{}", addr)
+}
+
+fn shipped(file: &str) -> Vec<u8> {
+    fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("packs").join(file)).unwrap()
+}
+
+fn entry(base: &str, pack_id: &str, version: &str, path: &str, bytes: &[u8]) -> serde_json::Value {
+    json!({
+        "canonical_game_id": "x.y", "pack_id": pack_id, "pack_version": version,
+        "download_url": format!("{}{}", base, path), "pack_sha256": sha256_hex(bytes)
+    })
+}
+
+fn engine(dir: &Path, base: Option<&str>, updates: bool, offline: bool) -> Arc<DaemonEngine> {
+    let packs: PathBuf = dir.join("data").join("packs");
+    fs::create_dir_all(&packs).unwrap();
+    DaemonEngine::initialize(DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        socket_path: dir.join("onehundo.sock"),
+        packs_dirs: vec![packs],
+        platform_url: base.map(str::to_string),
+        notifications_enabled: false,
+        remote_pack_updates: updates,
+        offline_mode: offline,
+        ..Default::default()
+    })
+    .expect("init engine")
+}
+
+#[test]
+fn installs_only_trusted_matching_archives_reloads_and_never_refetches_refused_ones() {
+    let dir = common::temp_test_dir("remote_packs");
+    let routes: Routes = Arc::default();
+    let hits: Hits = Arc::default();
+    let base = mock_platform(Arc::clone(&routes), Arc::clone(&hits));
+
+    let longshot = shipped("nintendo.oot.longshot.pc.onehundo");
+    let forks = shipped("nintendo.oot.forks.onehundo");
+    let bbport = shipped("sony.bloodborne.bbport.onehundo");
+    {
+        let mut r = routes.lock().unwrap();
+        r.insert("/packs/longshot.onehundo".into(), longshot.clone());
+        r.insert("/packs/forks.onehundo".into(), forks.clone());
+        r.insert("/packs/bbport.onehundo".into(), bbport.clone());
+        let index = json!({ "packs": [
+            entry(&base, "nintendo.oot.longshot.pc", "0.4.0", "/packs/longshot.onehundo", &longshot),
+            // Unsigned: refused under the trusted-only rule.
+            entry(&base, "nintendo.oot.forks", "0.3.0", "/packs/forks.onehundo", &forks),
+            // The archive is bbport 0.7.2, not the 9.9.9 the index names.
+            entry(&base, "sony.bloodborne.bbport.pc", "9.9.9", "/packs/bbport.onehundo", &bbport),
+            // Another host: refused without a request.
+            entry("https://evil.example", "nintendo.sm64.recomp", "1.0.0", "/sm64.onehundo", b"x"),
+        ]});
+        r.insert("/v1/packs/index".into(), serde_json::to_vec(&index).unwrap());
+    }
+
+    let eng = engine(&dir, Some(&base), true, false);
+    assert!(eng.packs.lock().unwrap().get("nintendo.oot.longshot.pc").is_none());
+
+    let summary = eng.update_packs_from_platform().expect("pack update");
+    assert_eq!(summary.installed, vec!["nintendo.oot.longshot.pc 0.4.0".to_string()]);
+    let refused: HashMap<_, _> = summary.refused.iter().cloned().collect();
+    assert!(refused["nintendo.oot.forks"].contains("not signed with a trusted key"), "{:?}", refused);
+    assert!(refused["sony.bloodborne.bbport.pc"].contains("another pack or version"), "{:?}", refused);
+    assert!(refused["nintendo.sm64.recomp"].contains("not allowed"), "{:?}", refused);
+
+    // Written to the data dir and live in the running registry, without a restart.
+    let data_packs = dir.join("data").join("packs");
+    assert_eq!(fs::read(data_packs.join("nintendo.oot.longshot.pc.onehundo")).unwrap(), longshot);
+    assert!(!data_packs.join("nintendo.oot.forks.onehundo").exists());
+    assert!(!data_packs.join("sony.bloodborne.bbport.pc.onehundo").exists());
+    {
+        let packs = eng.packs.lock().unwrap();
+        let held = packs.get("nintendo.oot.longshot.pc").expect("reloaded");
+        assert_eq!(held.verification.status, PackVerificationStatus::VerifiedTrustedKey);
+        assert!(packs.get("nintendo.oot.forks").is_none());
+    }
+
+    // Again: the index is read, but nothing held or refused is fetched a second time.
+    let again = eng.update_packs_from_platform().expect("second pack update");
+    assert!(again.installed.is_empty() && again.refused.is_empty(), "{:?}", again);
+    let h = hits.lock().unwrap();
+    assert_eq!(h["/v1/packs/index"], 2);
+    for path in ["/packs/longshot.onehundo", "/packs/forks.onehundo", "/packs/bbport.onehundo"] {
+        assert_eq!(h[path], 1, "{}", path);
+    }
+    drop(h);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn makes_no_request_offline_or_for_another_data_dir() {
+    let dir = common::temp_test_dir("remote_packs_off");
+    let routes: Routes = Arc::default();
+    let hits: Hits = Arc::default();
+    let base = mock_platform(Arc::clone(&routes), Arc::clone(&hits));
+
+    let offline = engine(&dir.join("a"), Some(&base), true, true);
+    assert!(offline.update_packs_from_platform().is_err());
+    let not_default = engine(&dir.join("b"), Some(&base), false, false);
+    assert!(not_default.update_packs_from_platform().is_err());
+    assert!(hits.lock().unwrap().is_empty(), "no request may be made");
+    let _ = fs::remove_dir_all(&dir);
+}

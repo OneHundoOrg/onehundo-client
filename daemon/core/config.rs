@@ -224,6 +224,10 @@ pub struct DaemonConfig {
     /// even when `platform_url` or credentials are on disk. Set per run, never saved.
     #[serde(skip)]
     pub offline_mode: bool,
+    /// Keep `<data_dir>/packs` current from the platform's public pack index (protocol decision
+    /// 0006). Set per run for the default data directory only, never saved; `--offline` wins.
+    #[serde(skip)]
+    pub remote_pack_updates: bool,
 }
 
 impl DaemonConfig {
@@ -261,6 +265,7 @@ impl Default for DaemonConfig {
             watch_home_override: None,
             trusted_keys_path: None,
             offline_mode: false,
+            remote_pack_updates: false,
         }
     }
 }

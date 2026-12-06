@@ -6,6 +6,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+const PACK_UPDATE_FIRST_DELAY_MS: u64 = 60_000;
+const PACK_UPDATE_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
+
 pub struct DaemonRuntimeHandles {
     pub health_addr: Option<std::net::SocketAddr>,
     engine: Arc<DaemonEngine>,
@@ -160,6 +163,37 @@ pub fn start_daemon_runtime(
                 if let Err(e) = eng.sync_if_pending() {
                     crate::log_line!("[onehundod-sync] background sync error: {}", e);
                 }
+            }
+        }));
+    }
+
+    // Pack updates from the platform's public index (protocol decision 0006): a minute after start,
+    // then every 6 hours. Needs no account; never with `--offline` or another data dir.
+    if engine.config.remote_pack_updates && engine.config.platform_url.is_some() && !engine.config.offline_mode {
+        let eng = Arc::clone(&engine);
+        let sd = Arc::clone(&shutdown);
+        let ext = external_stop.clone();
+        handles.push(thread::spawn(move || {
+            let mut wait_ms = PACK_UPDATE_FIRST_DELAY_MS;
+            loop {
+                sleep_interruptible(wait_ms, &sd, ext.as_deref());
+                if sd.load(Ordering::Relaxed)
+                    || ext.as_ref().map(|e| e.load(Ordering::Relaxed)).unwrap_or(false)
+                {
+                    break;
+                }
+                match eng.update_packs_from_platform() {
+                    Ok(s) => {
+                        for p in &s.installed {
+                            crate::log_line!("[onehundod-packs] installed {}", p);
+                        }
+                        for (id, why) in &s.refused {
+                            crate::log_line!("[onehundod-packs] kept the held copy of {}: {}", id, why);
+                        }
+                    }
+                    Err(e) => crate::log_line!("[onehundod-packs] pack index check failed: {}", e),
+                }
+                wait_ms = PACK_UPDATE_INTERVAL_MS;
             }
         }));
     }
