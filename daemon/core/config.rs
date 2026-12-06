@@ -226,6 +226,12 @@ pub struct DaemonConfig {
     pub offline_mode: bool,
 }
 
+impl DaemonConfig {
+    pub fn icon_cache_dir(&self) -> PathBuf {
+        crate::icons::icon_cache_dir(&self.data_dir)
+    }
+}
+
 impl Default for DaemonConfig {
     fn default() -> Self {
         let config_dir = default_config_dir();

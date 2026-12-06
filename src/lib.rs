@@ -12,6 +12,9 @@ pub mod diagnostics;
 #[path = "../daemon/evaluation/mod.rs"]
 pub mod evaluation;
 
+#[path = "../daemon/icons/mod.rs"]
+pub mod icons;
+
 #[path = "../daemon/ipc/mod.rs"]
 pub mod ipc;
 

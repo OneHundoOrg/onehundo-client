@@ -2,7 +2,8 @@ mod common;
 
 use onehundo_client::core::config::{DaemonConfig, NotificationSettings};
 use onehundo_client::core::engine::DaemonEngine;
-use onehundo_client::core::types::{IngestionPlane, ProgressionMode, TrustTier};
+use onehundo_client::core::types::{IngestionPlane, ProgressionMode, TrustTier, VerificationState};
+use onehundo_client::icons::{cache_icon_from_url, IconPlatform, IconVariant};
 use onehundo_client::diagnostics::server::start_health_http_server;
 use onehundo_client::evaluation::semantic_events::SemanticEventPayload;
 use onehundo_client::packs::matcher::MatchQuery;
@@ -469,5 +470,146 @@ fn account_name_follows_the_key_it_came_with() {
     assert_eq!(name(&reopened).as_deref(), Some("playertwo"));
 
     drop(reopened);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn source_gated_achievement_icons_are_cached_and_resolved_by_unlock_source() {
+    let dir = common::temp_test_dir("source_gated_icons");
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        socket_path: dir.join("onehundo.sock"),
+        packs_dirs: Vec::new(),
+        notifications_enabled: false,
+        platform_url: None,
+        ..Default::default()
+    };
+
+    let engine = DaemonEngine::initialize(cfg).expect("init engine");
+    let cache_dir = engine.config.icon_cache_dir();
+
+    // Serve valid PNG bytes over a loopback HTTP server so caching downloads real binary bytes.
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&32u32.to_be_bytes());
+    png.extend_from_slice(&32u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png.extend_from_slice(&[0u8; 4]);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let png_srv = png.clone();
+    let srv = std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let mut s = stream.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                png_srv.len()
+            );
+            s.write_all(hdr.as_bytes()).unwrap();
+            s.write_all(&png_srv).unwrap();
+        }
+    });
+
+    let psn_icon = cache_icon_from_url(
+        &cache_dir,
+        IconPlatform::Psn,
+        "sony.bloodborne",
+        "0",
+        IconVariant::Unlocked,
+        &format!("http://{}/bb_0.png", addr),
+    )
+    .expect("cache Bloodborne PSN icon");
+    let steam_icon = cache_icon_from_url(
+        &cache_dir,
+        IconPlatform::Steam,
+        "bandai_namco.dark_souls_3",
+        "ACH_01",
+        IconVariant::Unlocked,
+        &format!("http://{}/ds3_01.png", addr),
+    )
+    .expect("cache DS3 Steam icon");
+    srv.join().unwrap();
+
+    // Engine resolves cached icons ONLY when unlock_source matches.
+    assert_eq!(
+        engine.resolve_unlock_icon("psn", "sony.bloodborne", "0"),
+        Some(psn_icon.clone())
+    );
+    assert_eq!(
+        engine.resolve_unlock_icon("steam", "bandai_namco.dark_souls_3", "ACH_01"),
+        Some(steam_icon.clone())
+    );
+    assert_eq!(engine.resolve_unlock_icon("bbport", "sony.bloodborne", "0"), None);
+    assert_eq!(engine.resolve_unlock_icon("onehundo_trusted", "sony.bloodborne", "0"), None);
+    assert_eq!(engine.resolve_unlock_icon("steam", "sony.bloodborne", "0"), None);
+    assert_eq!(engine.resolve_unlock_icon("psn", "bandai_namco.dark_souls_3", "ACH_01"), None);
+
+    // Matching platform unlocks carry the resolved icon_path; bbport runtime unlock falls back to None.
+    engine.notify_platform_unlock(
+        "psn",
+        "sony.bloodborne",
+        Some("Bloodborne"),
+        "0",
+        "Bloodborne",
+        "All trophies acquired",
+        0,
+        ProgressionMode::Standard,
+        TrustTier::Local,
+        VerificationState::Verified,
+    );
+    engine.notify_platform_unlock(
+        "steam",
+        "bandai_namco.dark_souls_3",
+        Some("Dark Souls III"),
+        "ACH_01",
+        "Enkindle",
+        "Light a bonfire flame for the first time.",
+        0,
+        ProgressionMode::Standard,
+        TrustTier::Local,
+        VerificationState::Verified,
+    );
+
+    let (sess_bb, _) = engine.start_session(
+        "sess-bb-icon".to_string(),
+        "bbport".to_string(),
+        "sony.bloodborne".to_string(),
+        MatchQuery::default(),
+        IngestionPlane::SemanticEvent,
+        ProgressionMode::Standard,
+        TrustTier::Local,
+    );
+    let pb = SemanticEventPayload {
+        event_type: "UNLOCK_REQUEST".to_string(),
+        canonical_game_id: "sony.bloodborne".to_string(),
+        producer_id: "bbport".to_string(),
+        session_id: sess_bb.session_id,
+        sequence_number: 1,
+        idempotency_key: None,
+        timestamp_nanos: None,
+        key: "0".to_string(),
+        int_value: None,
+        float_value: None,
+        string_value: None,
+        progression_mode: Some("STANDARD".to_string()),
+        trust_tier: Some("LOCAL".to_string()),
+        evidence_class: None,
+        verification_state: None,
+    };
+    let out = engine.handle_plane_b_event(None, &pb, "{}").unwrap();
+    assert_eq!(out.newly_unlocked.len(), 1);
+
+    let recent = engine.health_snapshot().unwrap().recent_notifications;
+    assert_eq!(recent.len(), 3);
+    assert_eq!(recent[0].icon_path.as_deref(), psn_icon.to_str());
+    assert_eq!(recent[1].icon_path.as_deref(), steam_icon.to_str());
+    assert_eq!(recent[2].icon_path, None);
+
     let _ = fs::remove_dir_all(&dir);
 }

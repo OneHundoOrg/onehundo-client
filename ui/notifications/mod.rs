@@ -3,6 +3,7 @@ mod outstanding;
 
 use crate::core::config::NotificationSettings;
 use crate::core::types::{now_rfc3339, ProgressionMode, TrustTier, VerificationState};
+use crate::icons::{resolve_source_gated_icon, IconVariant};
 use chime::Chime;
 use notify_rust::{Hint, Notification, NotificationHandle, Timeout, Urgency};
 use outstanding::Outstanding;
@@ -33,6 +34,8 @@ pub struct NotificationEvent {
     pub progression_mode: Option<String>,
     pub trust_tier: Option<String>,
     pub verification_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,6 +215,7 @@ fn build_notification(
 pub struct NotificationManager {
     os_toasts_enabled: bool,
     settings: Mutex<NotificationSettings>,
+    icon_cache_dir: Mutex<Option<PathBuf>>,
     chime: Arc<Chime>,
     outstanding: Outstanding,
     history: Mutex<VecDeque<NotificationEvent>>,
@@ -227,6 +231,7 @@ impl NotificationManager {
         Self {
             os_toasts_enabled,
             settings: Mutex::new(settings),
+            icon_cache_dir: Mutex::new(None),
             chime: Arc::new(Chime::default()),
             outstanding: Outstanding::default(),
             history: Mutex::new(VecDeque::with_capacity(64)),
@@ -244,6 +249,36 @@ impl NotificationManager {
 
     pub fn set_settings(&self, settings: NotificationSettings) {
         *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+    }
+
+    pub fn set_icon_cache_dir(&self, dir: PathBuf) {
+        *self.icon_cache_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    pub fn icon_cache_dir(&self) -> Option<PathBuf> {
+        self.icon_cache_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Resolves a source-matched cached platform icon (`psn` -> PSN, `steam` -> Steam),
+    /// returning `None` when the cache dir is unset, the source does not match, or no file exists.
+    pub fn resolve_unlock_icon_path(
+        &self,
+        unlock_source: Option<&str>,
+        canonical_game_id: &str,
+        canonical_achievement_id: &str,
+    ) -> Option<PathBuf> {
+        let source = unlock_source?;
+        let cache_dir = self.icon_cache_dir()?;
+        resolve_source_gated_icon(
+            &cache_dir,
+            source,
+            canonical_game_id,
+            canonical_achievement_id,
+            IconVariant::Unlocked,
+        )
     }
 
     /// Gives banners and the sound `time` to end by themselves, then takes them down. Called
@@ -311,6 +346,16 @@ impl NotificationManager {
         Self::ensure_cached_icon_in_dir(&dir, kind).ok()
     }
 
+    fn effective_icon_for_event(ev: &NotificationEvent) -> Option<PathBuf> {
+        if let Some(ref raw) = ev.icon_path {
+            let p = PathBuf::from(raw);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        Self::ensure_cached_icon(&ev.kind)
+    }
+
     // Notification metadata mirrors the unlock record field by field; shared by
     // `notify_unlock` and `notify_test_sync`.
     #[allow(clippy::too_many_arguments)]
@@ -340,6 +385,7 @@ impl NotificationManager {
             progression_mode: Some(mode.as_str().to_string()),
             trust_tier: Some(trust.as_str().to_string()),
             verification_state: Some(verification.as_str().to_string()),
+            icon_path: None,
         }
     }
 
@@ -371,6 +417,7 @@ impl NotificationManager {
             progression_mode: Some(mode.as_str().to_string()),
             trust_tier: None,
             verification_state: None,
+            icon_path: None,
         };
         self.push_and_dispatch_async_report(ev)
     }
@@ -398,6 +445,39 @@ impl NotificationManager {
             trust,
             verification,
         );
+        self.push_and_dispatch(ev);
+    }
+
+    /// Announces an achievement unlock and attaches a locally cached platform icon path ONLY when
+    /// `unlock_source` matches (`psn` -> PSN icon, `steam` -> Steam icon).
+    #[allow(clippy::too_many_arguments)]
+    pub fn notify_unlock_with_source(
+        &self,
+        canonical_game_id: &str,
+        game_title: Option<&str>,
+        canonical_achievement_id: &str,
+        title: &str,
+        description: &str,
+        _points: u32,
+        mode: ProgressionMode,
+        trust: TrustTier,
+        verification: VerificationState,
+        unlock_source: Option<&str>,
+    ) {
+        let icon_path = self
+            .resolve_unlock_icon_path(unlock_source, canonical_game_id, canonical_achievement_id)
+            .and_then(|p| p.to_str().map(str::to_string));
+        let mut ev = Self::build_unlock_event(
+            "achievement_unlock",
+            canonical_game_id,
+            game_title,
+            title,
+            description,
+            mode,
+            trust,
+            verification,
+        );
+        ev.icon_path = icon_path;
         self.push_and_dispatch(ev);
     }
 
@@ -448,6 +528,7 @@ impl NotificationManager {
             progression_mode: None,
             trust_tier: Some(to.as_str().to_string()),
             verification_state: Some("UNVERIFIED".to_string()),
+            icon_path: None,
         });
     }
 
@@ -467,6 +548,7 @@ impl NotificationManager {
             progression_mode: None,
             trust_tier: None,
             verification_state: None,
+            icon_path: None,
         });
     }
 
@@ -491,7 +573,7 @@ impl NotificationManager {
             }
         }
 
-        let icon_path = Self::ensure_cached_icon(&ev.kind);
+        let icon_path = Self::effective_icon_for_event(ev);
         let icon = icon_path.as_deref().and_then(Path::to_str);
         let notif = build_notification(ev, icon, settings, has_player);
         match notif.show() {
@@ -615,6 +697,7 @@ impl NotificationManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::{cache_icon_bytes, IconPlatform};
 
     #[test]
     fn session_notification_tracker_deduplicates_and_rearms_on_exit() {
@@ -795,6 +878,140 @@ mod tests {
         assert!(hints(&built("achievement_unlock", true, true, false)).contains(&named));
         assert!(!hints(&built("achievement_unlock", true, true, true)).contains(&named), "never two sounds");
         assert!(!hints(&built("achievement_unlock", true, false, false)).contains(&named), "turned off");
+    }
+
+    #[test]
+    fn source_gated_unlock_notifications_attach_matching_cached_icons_only() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "onehundo-notify-gated-icons-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        let cache_dir = crate::icons::icon_cache_dir(&temp_dir);
+
+        let psn_icon = cache_icon_bytes(
+            &cache_dir,
+            IconPlatform::Psn,
+            "sony.bloodborne",
+            "0",
+            IconVariant::Unlocked,
+            TROPHY_UNLOCK_PNG,
+            Some("image/png"),
+        )
+        .unwrap();
+        let steam_icon = cache_icon_bytes(
+            &cache_dir,
+            IconPlatform::Steam,
+            "bandai_namco.dark_souls_3",
+            "ACH_00",
+            IconVariant::Unlocked,
+            TROPHY_UNLOCK_PNG,
+            Some("image/png"),
+        )
+        .unwrap();
+
+        let mgr = NotificationManager::new(false);
+        mgr.set_icon_cache_dir(cache_dir);
+
+        // Matching PSN unlock uses cached PSN icon.
+        mgr.notify_unlock_with_source(
+            "sony.bloodborne",
+            Some("Bloodborne"),
+            "0",
+            "Bloodborne",
+            "All trophies acquired",
+            0,
+            ProgressionMode::Standard,
+            TrustTier::Local,
+            VerificationState::Verified,
+            Some("psn"),
+        );
+        // Matching Steam unlock uses cached Steam icon.
+        mgr.notify_unlock_with_source(
+            "bandai_namco.dark_souls_3",
+            Some("Dark Souls III"),
+            "ACH_00",
+            "The Dark Soul",
+            "Acquire all achievements",
+            0,
+            ProgressionMode::Standard,
+            TrustTier::Local,
+            VerificationState::Verified,
+            Some("steam"),
+        );
+        // Non-PSN / non-Steam sources never receive platform icons.
+        mgr.notify_unlock_with_source(
+            "sony.bloodborne",
+            Some("Bloodborne"),
+            "0",
+            "Bloodborne",
+            "All trophies acquired",
+            0,
+            ProgressionMode::Standard,
+            TrustTier::VerifiedIntegration,
+            VerificationState::Verified,
+            Some("bbport"),
+        );
+        mgr.notify_unlock_with_source(
+            "sony.bloodborne",
+            Some("Bloodborne"),
+            "0",
+            "Bloodborne",
+            "All trophies acquired",
+            0,
+            ProgressionMode::Standard,
+            TrustTier::VerifiedIntegration,
+            VerificationState::Verified,
+            Some("onehundo_trusted"),
+        );
+        mgr.notify_unlock_with_source(
+            "bandai_namco.dark_souls_3",
+            Some("Dark Souls III"),
+            "ACH_00",
+            "The Dark Soul",
+            "Acquire all achievements",
+            0,
+            ProgressionMode::Standard,
+            TrustTier::Local,
+            VerificationState::Unverified,
+            Some("psn"),
+        );
+
+        let recent = mgr.recent();
+        assert_eq!(recent.len(), 5);
+        assert_eq!(
+            recent[0].icon_path.as_deref(),
+            psn_icon.to_str()
+        );
+        assert_eq!(
+            recent[1].icon_path.as_deref(),
+            steam_icon.to_str()
+        );
+        assert_eq!(recent[2].icon_path, None);
+        assert_eq!(recent[3].icon_path, None);
+        assert_eq!(recent[4].icon_path, None);
+
+        // `build_notification` and `effective_icon_for_event` carry the resolved icon path cleanly
+        // when present and fall back to generic trophy-unlock PNG when None or deleted.
+        let chosen = NotificationManager::effective_icon_for_event(&recent[0]).unwrap();
+        assert_eq!(chosen, psn_icon);
+        let built_psn = build_notification(
+            &recent[0],
+            chosen.to_str(),
+            NotificationSettings::default(),
+            true,
+        );
+        assert_eq!(built_psn.icon, psn_icon.to_str().unwrap());
+        assert!(hints(&built_psn).contains(&Hint::ImagePath(psn_icon.to_str().unwrap().to_string())));
+
+        let fallback = NotificationManager::effective_icon_for_event(&recent[2]).unwrap();
+        assert_ne!(fallback, psn_icon);
+        assert_eq!(
+            fallback.file_name().and_then(|s| s.to_str()),
+            Some("trophy-unlock-v1.png")
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

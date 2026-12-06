@@ -125,11 +125,14 @@ impl DaemonEngine {
             ..Default::default()
         };
 
+        let notifications = NotificationManager::with_settings(
+            config.notifications_enabled,
+            config.notification_settings,
+        );
+        notifications.set_icon_cache_dir(config.icon_cache_dir());
+
         Ok(Arc::new(Self {
-            notifications: NotificationManager::with_settings(
-                config.notifications_enabled,
-                config.notification_settings,
-            ),
+            notifications,
             config,
             credentials: Mutex::new(creds),
             account_username: Mutex::new(initial_username),
@@ -189,6 +192,47 @@ impl DaemonEngine {
         }
         let _ = self.persist_current_config();
         paused
+    }
+
+    pub fn resolve_unlock_icon(
+        &self,
+        unlock_source: &str,
+        canonical_game_id: &str,
+        canonical_achievement_id: &str,
+    ) -> Option<PathBuf> {
+        self.notifications.resolve_unlock_icon_path(
+            Some(unlock_source),
+            canonical_game_id,
+            canonical_achievement_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn notify_platform_unlock(
+        &self,
+        unlock_source: &str,
+        canonical_game_id: &str,
+        game_title: Option<&str>,
+        canonical_achievement_id: &str,
+        title: &str,
+        description: &str,
+        points: u32,
+        mode: ProgressionMode,
+        trust: TrustTier,
+        verification: VerificationState,
+    ) {
+        self.notifications.notify_unlock_with_source(
+            canonical_game_id,
+            game_title,
+            canonical_achievement_id,
+            title,
+            description,
+            points,
+            mode,
+            trust,
+            verification,
+            Some(unlock_source),
+        );
     }
 
     pub fn account_status(&self) -> (bool, Option<String>, bool, Option<String>) {
@@ -570,15 +614,17 @@ impl DaemonEngine {
 
         let game_title = pack_clone.as_ref().map(|p| p.manifest.title.as_str());
         for unlocked in &outcome.newly_unlocked {
-            self.notifications.notify_unlock(
+            self.notifications.notify_unlock_with_source(
                 &ev.canonical_game_id,
                 game_title,
+                &unlocked.canonical_achievement_id,
                 &unlocked.title,
                 &unlocked.description,
                 unlocked.points,
                 unlocked.progression_mode,
                 unlocked.trust_tier,
                 unlocked.verification_state,
+                Some(&ev.producer_id),
             );
         }
 
@@ -761,15 +807,17 @@ impl DaemonEngine {
                 VerificationState::Unverified
             };
             let game_title = pack_clone.as_ref().map(|p| p.manifest.title.as_str());
-            self.notifications.notify_unlock(
+            self.notifications.notify_unlock_with_source(
                 &canonical_game_id,
                 game_title,
+                ach_id,
                 &title,
                 &desc,
                 pts,
                 mode,
                 trust,
                 ver,
+                Some(&producer_id),
             );
         }
 
@@ -971,15 +1019,17 @@ impl DaemonEngine {
                         })
                         .unwrap_or((None, rec.key.as_str(), "Achievement unlocked"));
 
-                    self.notifications.notify_unlock(
+                    self.notifications.notify_unlock_with_source(
                         &rec.canonical_game_id,
                         game_title,
+                        &rec.key,
                         ach_title,
                         ach_desc,
                         0,
                         rec.progression_mode,
                         rec.trust_tier,
                         rec.verification_state,
+                        Some(&rec.source_type),
                     );
                 }
             }
@@ -1704,15 +1754,17 @@ impl DaemonEngine {
                     def.map(|d| d.points).unwrap_or(0),
                 )
             };
-            self.notifications.notify_unlock(
+            self.notifications.notify_unlock_with_source(
                 &up.canonical_game_id,
                 game_title.as_deref(),
+                &up.canonical_achievement_id,
                 &title,
                 &description,
                 points,
                 mode,
                 trust,
                 verification,
+                Some("onehundo_trusted"),
             );
         }
     }
