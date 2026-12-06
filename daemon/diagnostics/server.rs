@@ -1,6 +1,7 @@
 use crate::core::engine::DaemonEngine;
 use crate::core::types::{FairPlayViolation, ProgressionMode};
 use crate::observation::external_importers::list_observation_history;
+use crate::packs::matcher::MatchQuery;
 use crate::storage::state::{list_stats, list_trophies};
 use crate::ui::game_health::render_game_health_html;
 use crate::ui::pack_browser::render_pack_browser_with_state_html;
@@ -89,6 +90,8 @@ struct LauncherReportReq {
     launcher: String,
     #[serde(default)]
     canonical_game_id: Option<String>,
+    #[serde(default)]
+    recomp_game_id: Option<String>,
     #[serde(default)]
     app_id: Option<String>,
     #[serde(default)]
@@ -563,6 +566,7 @@ fn handle_http_conn(
                 Ok(req) => match engine.report_launcher_game(
                     &req.launcher,
                     req.canonical_game_id,
+                    req.recomp_game_id,
                     req.app_id,
                     req.executable,
                     req.install_dir,
@@ -605,6 +609,45 @@ fn handle_http_conn(
                 })
                 .to_string(),
             )
+        }
+        ("GET", "/v1/launchers/achievements") | ("GET", "/launchers/achievements") => {
+            let q = parse_query_params(raw_path);
+            let param = |k: &str| {
+                q.get(k)
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+            };
+            let query = MatchQuery {
+                canonical_game_id: param("canonical_game_id"),
+                recomp_game_id: param("recomp_game_id"),
+                app_id: param("app_id"),
+                executable: param("executable"),
+                launcher: param("launcher"),
+                ..Default::default()
+            };
+            if query.canonical_game_id.is_none()
+                && query.recomp_game_id.is_none()
+                && query.app_id.is_none()
+                && query.executable.is_none()
+            {
+                (
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    serde_json::json!({
+                        "error": "provide canonical_game_id, recomp_game_id, app_id, or executable"
+                    })
+                    .to_string(),
+                )
+            } else {
+                match engine.launcher_achievements(&query) {
+                    Some(v) => ("200 OK", "application/json; charset=utf-8", v.to_string()),
+                    None => (
+                        "404 Not Found",
+                        "application/json; charset=utf-8",
+                        serde_json::json!({ "error": "no installed pack matches" }).to_string(),
+                    ),
+                }
+            }
         }
         ("POST", "/observations/import") | ("POST", "/v1/observation/import") => {
             handle_observation_import_http(&engine, &full_body)
@@ -768,5 +811,206 @@ fn handle_http_conn(
     write_response(&mut stream, status, ctype, &resp_body);
     if trigger_shutdown {
         shutdown.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::DaemonConfig;
+    use crate::core::trust::TrustClassification;
+    use crate::core::types::{EvidenceClass, TrustTier, VerificationState};
+    use crate::storage::state::record_trophy_unlock_tx;
+    use std::path::PathBuf;
+
+    struct TestServer {
+        engine: Arc<DaemonEngine>,
+        addr: SocketAddr,
+        shutdown: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+        dir: PathBuf,
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn start_test_server(label: &str) -> TestServer {
+        let dir = std::env::temp_dir().join(format!(
+            "onehundo-http-test-{}-{}-{}",
+            label,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = DaemonConfig {
+            config_dir: dir.join("cfg"),
+            data_dir: dir.join("data"),
+            packs_dirs: vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("packs")],
+            notifications_enabled: false,
+            platform_url: None,
+            watch_home_override: Some(dir.join("home")),
+            ..Default::default()
+        };
+        let engine = DaemonEngine::initialize(cfg).expect("init engine");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (addr, handle) =
+            start_health_http_server(Arc::clone(&engine), "127.0.0.1:0", Arc::clone(&shutdown))
+                .expect("start server");
+        TestServer {
+            engine,
+            addr,
+            shutdown,
+            handle: Some(handle),
+            dir,
+        }
+    }
+
+    fn http(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, serde_json::Value) {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let req = format!(
+            "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            method,
+            path,
+            addr.port(),
+            body.len(),
+            body
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, resp_body) = raw.split_once("\r\n\r\n").expect("http response");
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .expect("status code");
+        (status, serde_json::from_str(resp_body).unwrap_or(serde_json::Value::Null))
+    }
+
+    fn seed_unlock(engine: &DaemonEngine, achievement: &str, at: &str, trust: TrustClassification) {
+        let mut db = engine.db.lock().unwrap();
+        let tx = db.transaction().unwrap();
+        record_trophy_unlock_tx(
+            &tx,
+            "rare.banjo_kazooie",
+            achievement,
+            "sess-http-test",
+            at,
+            ProgressionMode::Standard,
+            TrustTier::Local,
+            EvidenceClass::DirectIntegrationEvent,
+            VerificationState::Unverified,
+            trust,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn launcher_report_matches_by_recomp_game_id() {
+        let srv = start_test_server("report");
+
+        let (status, body) = http(
+            srv.addr,
+            "POST",
+            "/v1/launchers/report",
+            r#"{"launcher":"decomp-buddy","recomp_game_id":"banjorecomp","active":false}"#,
+        );
+        assert_eq!(status, 200, "body={}", body);
+        assert_eq!(body["game"]["canonical_game_id"], "rare.banjo_kazooie");
+        assert_eq!(body["game"]["pack_id"], "rare.banjo_kazooie.recomp");
+        assert_eq!(body["game"]["total_achievements"], 2);
+
+        // An unknown recomp id with nothing else to go on cannot name a game.
+        let (status, body) = http(
+            srv.addr,
+            "POST",
+            "/launchers/report",
+            r#"{"launcher":"decomp-buddy","recomp_game_id":"no_such_recomp"}"#,
+        );
+        assert_eq!(status, 400, "body={}", body);
+    }
+
+    #[test]
+    fn launcher_achievements_merge_pack_list_with_local_state() {
+        let srv = start_test_server("achievements");
+        seed_unlock(
+            &srv.engine,
+            "ach_mumbo_mountain",
+            "2026-12-01T10:00:00Z",
+            TrustClassification::SelfReported,
+        );
+
+        let (status, body) = http(
+            srv.addr,
+            "GET",
+            "/v1/launchers/achievements?recomp_game_id=banjorecomp",
+            "",
+        );
+        assert_eq!(status, 200, "body={}", body);
+        assert_eq!(body["pack_id"], "rare.banjo_kazooie.recomp");
+        assert_eq!(body["canonical_game_id"], "rare.banjo_kazooie");
+        assert_eq!(body["title"], "Banjo-Kazooie");
+        assert!(body["pack_verification"].is_string());
+        assert_eq!(body["unlocked_count"], 1);
+        let list = body["achievements"].as_array().expect("achievements");
+        assert_eq!(list.len(), 2);
+        let find = |list: &[serde_json::Value], id: &str| {
+            list.iter()
+                .find(|a| a["canonical_achievement_id"] == id)
+                .cloned()
+                .expect("achievement present")
+        };
+        let mumbo = find(list, "ach_mumbo_mountain");
+        assert_eq!(mumbo["unlocked"], true);
+        assert_eq!(mumbo["unlocked_at"], "2026-12-01T10:00:00Z");
+        assert_eq!(mumbo["trust_classification"], "SELF_REPORTED");
+        assert_eq!(mumbo["trusted_unlocked_at"], serde_json::Value::Null);
+        assert_eq!(mumbo["progression_mode"], "STANDARD");
+        assert!(mumbo["title"].is_string() && mumbo["description"].is_string());
+        assert!(mumbo["points"].is_u64() && mumbo["hidden"].is_boolean());
+        let grunty = find(list, "ach_gruntilda");
+        assert_eq!(grunty["unlocked"], false);
+        assert_eq!(grunty["unlocked_at"], serde_json::Value::Null);
+        assert_eq!(grunty["trust_classification"], serde_json::Value::Null);
+
+        // A trusted unlock shows as TRUSTED with its own time; other lookups resolve the same pack.
+        seed_unlock(
+            &srv.engine,
+            "ach_gruntilda",
+            "2026-12-02T10:00:00Z",
+            TrustClassification::Trusted,
+        );
+        for path in [
+            "/launchers/achievements?canonical_game_id=rare.banjo_kazooie",
+            "/v1/launchers/achievements?executable=BanjoRecomp.exe",
+        ] {
+            let (status, body) = http(srv.addr, "GET", path, "");
+            assert_eq!(status, 200, "{} body={}", path, body);
+            assert_eq!(body["unlocked_count"], 2, "{}", path);
+            let grunty = find(body["achievements"].as_array().unwrap(), "ach_gruntilda");
+            assert_eq!(grunty["trust_classification"], "TRUSTED");
+            assert_eq!(grunty["trusted_unlocked_at"], "2026-12-02T10:00:00Z");
+        }
+
+        let (status, _) = http(srv.addr, "GET", "/v1/launchers/achievements", "");
+        assert_eq!(status, 400);
+        let (status, _) = http(
+            srv.addr,
+            "GET",
+            "/v1/launchers/achievements?recomp_game_id=no_such_recomp",
+            "",
+        );
+        assert_eq!(status, 404);
     }
 }

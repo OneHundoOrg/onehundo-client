@@ -113,7 +113,7 @@ impl DaemonEngine {
         }
 
         let sync_tel = SyncTelemetry {
-            platform_configured: config.platform_url.is_some(),
+            platform_configured: config.platform_url.is_some() && !config.offline_mode,
             device_registered: creds.device_token.is_some(),
             ..Default::default()
         };
@@ -240,7 +240,8 @@ impl DaemonEngine {
         self.persist_current_config()?;
 
         let mut registered = self.sync_telemetry.lock().unwrap().device_registered;
-        if self.config.platform_url.is_some()
+        if !self.config.offline_mode
+            && self.config.platform_url.is_some()
             && self.credentials.lock().unwrap().active_bearer().is_some()
         {
             if let Ok(ok) = self.ensure_device_registered() {
@@ -1116,6 +1117,7 @@ impl DaemonEngine {
         &self,
         launcher: &str,
         canonical_game_id: Option<String>,
+        recomp_game_id: Option<String>,
         app_id: Option<String>,
         executable: Option<String>,
         install_dir: Option<String>,
@@ -1129,6 +1131,11 @@ impl DaemonEngine {
         }
         let query = MatchQuery {
             canonical_game_id: canonical_game_id.clone(),
+            recomp_game_id: recomp_game_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             app_id: app_id.clone(),
             executable: executable.clone(),
             save_path: save_dir.clone(),
@@ -1167,7 +1174,7 @@ impl DaemonEngine {
                             })
                     })
                     .ok_or_else(|| {
-                        "could not resolve canonical_game_id (provide canonical_game_id or matching app_id/executable/save_dir)".to_string()
+                        "could not resolve canonical_game_id (provide canonical_game_id or matching recomp_game_id/app_id/executable/save_dir)".to_string()
                     })?;
                 (None, fallback_gid, None, None, 0usize)
             }
@@ -1233,6 +1240,75 @@ impl DaemonEngine {
         }
 
         Ok(telemetry)
+    }
+
+    /// Read-only achievement list for an in-launcher overlay: the matching pack's achievements
+    /// merged with local `trophy_state`. `None` when no installed pack matches.
+    pub fn launcher_achievements(&self, query: &MatchQuery) -> Option<serde_json::Value> {
+        let (meta, defs) = {
+            let packs = self.packs.lock().unwrap();
+            let (pack, matched) = packs.match_pack(query)?;
+            (
+                serde_json::json!({
+                    "pack_id": matched.pack_id,
+                    "pack_version": pack.manifest.pack_version,
+                    "canonical_game_id": matched.canonical_game_id,
+                    "title": pack.manifest.title,
+                    "matched_by": matched.matched_by,
+                    "pack_verification": pack.verification.status.as_str(),
+                }),
+                pack.manifest.achievements.clone(),
+            )
+        };
+        let game_id = meta["canonical_game_id"].as_str().unwrap_or_default().to_string();
+        let rows = {
+            let db = self.db.lock().unwrap();
+            list_trophies(&db, Some(&game_id)).unwrap_or_default()
+        };
+        let mut unlocked_count = 0usize;
+        let mut points_earned = 0u64;
+        let achievements: Vec<serde_json::Value> = defs
+            .iter()
+            .map(|def| {
+                // SPECTATOR never counts; rows come oldest first, so the first is the earliest.
+                let held: Vec<_> = rows
+                    .iter()
+                    .filter(|r| {
+                        r.canonical_achievement_id == def.canonical_achievement_id
+                            && r.progression_mode != "SPECTATOR"
+                    })
+                    .collect();
+                let first = held.first();
+                let trusted_unlocked_at = held
+                    .iter()
+                    .filter_map(|r| r.trusted_unlocked_at.clone())
+                    .min();
+                if first.is_some() {
+                    unlocked_count += 1;
+                    points_earned += u64::from(def.points);
+                }
+                serde_json::json!({
+                    "canonical_achievement_id": def.canonical_achievement_id,
+                    "title": def.title,
+                    "description": def.description,
+                    "points": def.points,
+                    "hidden": def.hidden,
+                    "unlocked": first.is_some(),
+                    "unlocked_at": first.map(|r| r.first_unlocked_at.clone()),
+                    "trusted_unlocked_at": trusted_unlocked_at,
+                    "trust_classification": first.map(|_| {
+                        if trusted_unlocked_at.is_some() { "TRUSTED" } else { "SELF_REPORTED" }
+                    }),
+                    "progression_mode": first.map(|r| r.progression_mode.clone()),
+                })
+            })
+            .collect();
+        let mut out = meta;
+        out["unlocked_count"] = serde_json::json!(unlocked_count);
+        out["total_achievements"] = serde_json::json!(achievements.len());
+        out["points_earned"] = serde_json::json!(points_earned);
+        out["achievements"] = serde_json::Value::Array(achievements);
+        Some(out)
     }
 
     pub fn query_launcher_status(
@@ -1560,12 +1636,20 @@ impl DaemonEngine {
         Ok(count.max(0) as u64)
     }
 
-    pub fn ensure_device_registered(&self) -> Result<bool, String> {
-        let base_url = self
-            .config
+    /// The platform base URL to send to, or why nothing may be sent. Every outbound request goes
+    /// through here, so `--offline` holds even with a `platform_url` and credentials on disk.
+    fn cloud_base_url(&self) -> Result<String, String> {
+        if self.config.offline_mode {
+            return Err("offline mode: cloud sync is disabled (--offline)".to_string());
+        }
+        self.config
             .platform_url
             .clone()
-            .ok_or_else(|| "platform_url not configured".to_string())?;
+            .ok_or_else(|| "platform_url not configured".to_string())
+    }
+
+    pub fn ensure_device_registered(&self) -> Result<bool, String> {
+        let base_url = self.cloud_base_url()?;
         let mut creds = self.credentials.lock().unwrap().clone();
         if creds.device_token.is_some() {
             return Ok(true);
@@ -1634,7 +1718,7 @@ impl DaemonEngine {
     }
 
     pub fn sync_if_pending(&self) -> Result<Option<SyncBatchSummary>, String> {
-        if self.config.platform_url.is_none() {
+        if self.config.offline_mode || self.config.platform_url.is_none() {
             return Ok(None);
         }
         if self.credentials.lock().unwrap().active_bearer().is_none() {
@@ -1674,11 +1758,7 @@ impl DaemonEngine {
     }
 
     pub fn sync_now(&self) -> Result<SyncBatchSummary, String> {
-        let base_url = self
-            .config
-            .platform_url
-            .clone()
-            .ok_or_else(|| "platform_url not configured".to_string())?;
+        let base_url = self.cloud_base_url()?;
 
         let mut creds = self.credentials.lock().unwrap().clone();
         if creds.device_token.is_none() {
@@ -2473,6 +2553,35 @@ mod tests {
         let matched4 = engine.evaluate_detected_processes(&running_bb);
         assert_eq!(matched4.len(), 1);
         assert_eq!(engine.notifications.recent().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_mode_refuses_every_cloud_request() {
+        let dir = test_engine_dir("offline");
+        let cfg = DaemonConfig {
+            config_dir: dir.join("cfg"),
+            data_dir: dir.join("data"),
+            packs_dirs: vec![],
+            notifications_enabled: false,
+            // Configured and signed in, yet nothing may be sent.
+            platform_url: Some("http://127.0.0.1:9".to_string()),
+            offline_mode: true,
+            ..Default::default()
+        };
+        let engine = DaemonEngine::initialize(cfg).expect("init");
+        engine
+            .set_account_credentials(Some("oh_live_offline_test_key".to_string()), None, false)
+            .expect("store key locally");
+
+        let err = engine.sync_now().expect_err("sync_now refused");
+        assert!(err.contains("offline"), "err={}", err);
+        let err = engine.ensure_device_registered().expect_err("registration refused");
+        assert!(err.contains("offline"), "err={}", err);
+        assert!(engine.sync_if_pending().expect("no error").is_none());
+        assert!(!engine.sync_telemetry.lock().unwrap().platform_configured);
+        assert!(!engine.sync_telemetry.lock().unwrap().device_registered);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

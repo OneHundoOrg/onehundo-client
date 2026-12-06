@@ -14,6 +14,8 @@ pub struct ProcessInfo {
     pub cmdline: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub fd_paths: Vec<PathBuf>,
+    /// `onehundo.sidecar.json` found beside the executable or in the working directory.
+    pub sidecar: Option<SidecarHint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +26,154 @@ pub struct DetectedProcessMatch {
     pub pack_id: String,
     pub game_title: String,
     pub edition_or_pack: String,
+    /// Save directory declared by the process's `onehundo.sidecar.json` (already resolved).
+    pub sidecar_save_dir: Option<PathBuf>,
+}
+
+/// File a launcher or build tool (Decomp Buddy, Quiver, ...) drops beside a game build so the
+/// daemon recognises the game however it is started.
+pub const SIDECAR_FILE_NAME: &str = "onehundo.sidecar.json";
+const SIDECAR_MAX_BYTES: u64 = 64 * 1024;
+
+/// A valid `onehundo.sidecar.json`: identifiers for `MatchQuery`, and `save_dir` resolved against
+/// the sidecar's own directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SidecarHint {
+    pub path: PathBuf,
+    pub launcher: Option<String>,
+    pub recomp_game_id: Option<String>,
+    pub canonical_game_id: Option<String>,
+    pub executable: Option<String>,
+    pub save_dir: Option<PathBuf>,
+    /// Found in the working directory rather than beside the executable.
+    pub from_cwd: bool,
+}
+
+/// Applies `onehundo-protocol/schemas/pack/sidecar.schema.json` exactly (the same rules as
+/// `onehundo-validate sidecar`): integer `schema_version` 1, no other fields, string lengths,
+/// `canonical_game_id` pattern, at least one game identifier, and a `save_dir` without NUL bytes
+/// or `..` segments. Returns `(launcher, recomp_game_id, canonical_game_id, executable, save_dir)`.
+#[allow(clippy::type_complexity)]
+fn parse_sidecar(
+    bytes: &[u8],
+) -> Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> {
+    let serde_json::Value::Object(obj) = serde_json::from_slice::<serde_json::Value>(bytes).ok()? else {
+        return None;
+    };
+    const FIELDS: [&str; 6] = [
+        "schema_version",
+        "launcher",
+        "recomp_game_id",
+        "canonical_game_id",
+        "executable",
+        "save_dir",
+    ];
+    if obj.keys().any(|k| !FIELDS.contains(&k.as_str())) {
+        return None;
+    }
+    // `1` only: a string, `1.0` or any other number makes the file ignored.
+    if obj.get("schema_version")?.as_u64() != Some(1) {
+        return None;
+    }
+    // `Err` = present but invalid (the file is ignored), `Ok(None)` = absent.
+    let field = |key: &str, max: usize| -> Result<Option<String>, ()> {
+        match obj.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::String(s)) if (1..=max).contains(&s.chars().count()) => {
+                Ok(Some(s.clone()))
+            }
+            Some(_) => Err(()),
+        }
+    };
+    let launcher = field("launcher", 64).ok()?;
+    let recomp_game_id = field("recomp_game_id", 128).ok()?;
+    let canonical_game_id = field("canonical_game_id", 128).ok()?;
+    let executable = field("executable", 256).ok()?;
+    let save_dir = field("save_dir", 256).ok()?;
+    if let Some(ref gid) = canonical_game_id {
+        let b = gid.as_bytes();
+        let ok = b.len() >= 2
+            && matches!(b[0], b'a'..=b'z' | b'0'..=b'9')
+            && b.iter().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'));
+        if !ok {
+            return None;
+        }
+    }
+    if recomp_game_id.is_none() && canonical_game_id.is_none() {
+        return None;
+    }
+    if let Some(ref sd) = save_dir {
+        if sd.contains('\0') || sd.split(['/', '\\']).any(|seg| seg == "..") {
+            return None;
+        }
+    }
+    Some((launcher, recomp_game_id, canonical_game_id, executable, save_dir))
+}
+
+/// Reads `<dir>/onehundo.sidecar.json`. A file over 64 KiB or not valid against the sidecar
+/// schema is ignored as a whole. A relative `save_dir` resolves against `dir`; an absolute one is
+/// kept as written.
+pub fn read_sidecar(dir: &Path) -> Option<SidecarHint> {
+    let path = dir.join(SIDECAR_FILE_NAME);
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > SIDECAR_MAX_BYTES {
+        return None;
+    }
+    let (launcher, recomp_game_id, canonical_game_id, executable, save_dir) =
+        parse_sidecar(&fs::read(&path).ok()?)?;
+    let save_dir = save_dir.map(|sd| {
+        let p = PathBuf::from(sd);
+        if p.is_absolute() {
+            p
+        } else {
+            dir.join(p)
+        }
+    });
+    Some(SidecarHint {
+        path,
+        launcher,
+        recomp_game_id,
+        canonical_game_id,
+        executable,
+        save_dir,
+        from_cwd: false,
+    })
+}
+
+/// Looks for a sidecar beside the executable, then in the working directory.
+pub fn find_sidecar(exe_path: Option<&Path>, cwd: Option<&Path>) -> Option<SidecarHint> {
+    if let Some(hint) = exe_path.and_then(Path::parent).and_then(read_sidecar) {
+        return Some(hint);
+    }
+    let mut hint = cwd.and_then(read_sidecar)?;
+    hint.from_cwd = true;
+    Some(hint)
+}
+
+/// Whether the sidecar belongs to this process. A declared `executable` must equal the process's
+/// binary name exactly (case-insensitive, no globs). A sidecar found only through the working
+/// directory must declare one, so a tool merely started in a game folder is never that game.
+fn sidecar_applies(proc_info: &ProcessInfo, hint: &SidecarHint) -> bool {
+    let Some(ref want) = hint.executable else {
+        return !hint.from_cwd;
+    };
+    let want = base_name_lower(want);
+    let mut names = Vec::new();
+    if let Some(ref exe) = proc_info.exe_name {
+        names.push(base_name_lower(exe));
+    }
+    if let Some(name) = proc_info
+        .exe_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+    {
+        names.push(name.trim_end_matches(" (deleted)").to_ascii_lowercase());
+    }
+    if let Some(first) = proc_info.cmdline.first() {
+        names.push(base_name_lower(first.trim().trim_matches('"')));
+    }
+    names.contains(&want)
 }
 
 pub fn format_edition_or_pack(pack: &LoadedPack) -> String {
@@ -390,6 +540,7 @@ pub fn scan_running_processes() -> Vec<ProcessInfo> {
         }
 
         let cwd = fs::read_link(proc_dir.join("cwd")).ok();
+        let sidecar = find_sidecar(exe_path.as_deref(), cwd.as_deref());
         let mut info = ProcessInfo {
             pid,
             comm,
@@ -398,6 +549,7 @@ pub fn scan_running_processes() -> Vec<ProcessInfo> {
             cmdline,
             cwd,
             fd_paths: Vec::new(),
+            sidecar,
         };
         if detect_emulator_launcher(&info).is_some() || is_opengoal_candidate(&info) {
             info.fd_paths = read_proc_fd_paths(&proc_dir, 256);
@@ -464,6 +616,7 @@ fn is_unsafe_broad_root(dir: &Path) -> bool {
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn discover_observation_dirs_from_hints(
     canonical_game_id: &str,
     cwd: Option<&Path>,
@@ -471,9 +624,17 @@ pub fn discover_observation_dirs_from_hints(
     cmdline: &[String],
     fd_paths: &[PathBuf],
     watch_file_globs: &[String],
+    sidecar_save_dir: Option<&Path>,
 ) -> Vec<WatchedObservationDir> {
     let mut dirs = Vec::new();
     let mut candidates: Vec<PathBuf> = Vec::new();
+
+    // A sidecar's declared save directory comes first, and its usual save subfolders.
+    if let Some(sd) = sidecar_save_dir {
+        candidates.push(sd.to_path_buf());
+        candidates.push(sd.join("saves"));
+        candidates.push(sd.join("savedata"));
+    }
 
     for win in cmdline.windows(2) {
         if win[0] == "--user" || win[0] == "--save-dir" || win[0] == "-proj-path" {
@@ -570,6 +731,7 @@ pub fn discover_process_observation_dirs_with_globs(
             &cmdline,
             &fd_paths,
             watch_file_globs,
+            m.sidecar_save_dir.as_deref(),
         ) {
             if !dirs.iter().any(|existing: &WatchedObservationDir| existing.path == d.path) {
                 dirs.push(d);
@@ -781,6 +943,27 @@ pub fn match_running_processes(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| proc_info.comm.clone());
 
+        // 0. `onehundo.sidecar.json` beside the binary (or in its working directory)
+        let mut sidecar_match: Option<(String, Option<PathBuf>)> = None;
+        if let Some(hint) = proc_info.sidecar.as_ref().filter(|h| sidecar_applies(proc_info, h)) {
+            let query = MatchQuery {
+                recomp_game_id: hint.recomp_game_id.clone(),
+                canonical_game_id: hint.canonical_game_id.clone(),
+                launcher: hint.launcher.clone(),
+                os: Some(os.clone()),
+                ..Default::default()
+            };
+            if let Some((pack, res)) = packs.match_pack(&query) {
+                sidecar_match = Some((pack.manifest.pack_id.clone(), hint.save_dir.clone()));
+                let label = format!(
+                    "{} ({})",
+                    exec_display_base,
+                    hint.recomp_game_id.as_deref().unwrap_or(SIDECAR_FILE_NAME)
+                );
+                consider_candidate(&mut best, pack, res, label);
+            }
+        }
+
         // 1. OpenGOAL (`gk` / `gk.exe` / `opengoal*`): disambiguate Jak 1 / Jak II / Jak 3
         if is_opengoal_candidate(proc_info) {
             if let Some(recomp_id) = detect_opengoal_recomp_id(proc_info) {
@@ -947,6 +1130,9 @@ pub fn match_running_processes(
         }
 
         if let Some(chosen) = best {
+            let sidecar_save_dir = sidecar_match
+                .filter(|(pack_id, _)| *pack_id == chosen.pack.manifest.pack_id)
+                .and_then(|(_, dir)| dir);
             matches.push(DetectedProcessMatch {
                 pid: proc_info.pid,
                 executable: chosen.display_exec,
@@ -954,6 +1140,7 @@ pub fn match_running_processes(
                 pack_id: chosen.pack.manifest.pack_id.clone(),
                 game_title: chosen.pack.manifest.title.clone(),
                 edition_or_pack: format_edition_or_pack(chosen.pack),
+                sidecar_save_dir,
             });
         }
     }
@@ -1182,6 +1369,155 @@ mod tests {
             detected.iter().find(|m| m.pid == 2009).map(|m| m.canonical_game_id.as_str()),
             Some("sega.sonic_adventure_2")
         );
+    }
+
+    fn sidecar_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "onehundo-sidecar-test-{}-{}-{}",
+            label,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sidecar_matches_recomp_game_and_discovers_relative_save_dir() {
+        let mut reg = PackRegistry::new();
+        let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
+        assert!(reg.discover_in_dir(&packs_dir) > 0);
+
+        let root = sidecar_temp_dir("match");
+        let game = root.join("BK-build");
+        fs::create_dir_all(game.join("userdata")).unwrap();
+        fs::write(game.join("userdata").join("achievements.json"), "{}").unwrap();
+        fs::write(
+            game.join(SIDECAR_FILE_NAME),
+            r#"{"schema_version":1,"launcher":"decomp-buddy","recomp_game_id":"banjorecomp",
+                "canonical_game_id":"rare.banjo_kazooie","executable":"bk","save_dir":"userdata"}"#,
+        )
+        .unwrap();
+
+        // A binary name no pack matcher knows: only the sidecar identifies it.
+        let exe_path = game.join("bk");
+        let sidecar = find_sidecar(Some(&exe_path), None).expect("sidecar read");
+        assert_eq!(sidecar.recomp_game_id.as_deref(), Some("banjorecomp"));
+        assert_eq!(sidecar.launcher.as_deref(), Some("decomp-buddy"));
+        assert_eq!(sidecar.save_dir.as_deref(), Some(game.join("userdata").as_path()));
+        assert!(!sidecar.from_cwd);
+
+        let procs = vec![ProcessInfo {
+            pid: 4001,
+            comm: "bk".to_string(),
+            exe_name: Some("bk".to_string()),
+            exe_path: Some(exe_path.clone()),
+            sidecar: Some(sidecar),
+            ..Default::default()
+        }];
+        let detected = match_running_processes(&procs, &reg);
+        assert_eq!(detected.len(), 1, "detected={:?}", detected);
+        let m = &detected[0];
+        assert_eq!(m.canonical_game_id, "rare.banjo_kazooie");
+        assert_eq!(m.pack_id, "rare.banjo_kazooie.recomp");
+        assert_eq!(m.sidecar_save_dir.as_deref(), Some(game.join("userdata").as_path()));
+
+        let dirs = discover_observation_dirs_from_hints(
+            &m.canonical_game_id,
+            None,
+            None,
+            &[],
+            &[],
+            &[],
+            m.sidecar_save_dir.as_deref(),
+        );
+        let want = fs::canonicalize(game.join("userdata")).unwrap();
+        assert!(
+            dirs.iter().any(|d| d.path == want
+                && d.canonical_game_id.as_deref() == Some("rare.banjo_kazooie")),
+            "dirs={:?}",
+            dirs
+        );
+
+        // Same sidecar found only through the working directory still applies: it names the binary.
+        let mut via_cwd = find_sidecar(None, Some(&game)).expect("sidecar via cwd");
+        assert!(via_cwd.from_cwd);
+        let proc_cwd = ProcessInfo {
+            pid: 4002,
+            comm: "bk".to_string(),
+            exe_name: Some("bk".to_string()),
+            cwd: Some(game.clone()),
+            sidecar: Some(via_cwd.clone()),
+            ..Default::default()
+        };
+        assert_eq!(match_running_processes(std::slice::from_ref(&proc_cwd), &reg).len(), 1);
+
+        // Another binary in that folder is not the game.
+        let other = ProcessInfo {
+            pid: 4003,
+            comm: "less".to_string(),
+            exe_name: Some("less".to_string()),
+            ..proc_cwd.clone()
+        };
+        assert!(match_running_processes(&[other], &reg).is_empty());
+
+        // A working-directory sidecar that names no executable never applies.
+        via_cwd.executable = None;
+        let unnamed = ProcessInfo {
+            sidecar: Some(via_cwd),
+            ..proc_cwd
+        };
+        assert!(match_running_processes(&[unnamed], &reg).is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sidecars_follow_the_protocol_schema() {
+        let root = sidecar_temp_dir("invalid");
+        let write = |body: &str| fs::write(root.join(SIDECAR_FILE_NAME), body).unwrap();
+
+        // Every case in onehundo-protocol/conformance/fixtures/sidecar/invalid/, plus 1.0 and null.
+        for bad in [
+            r#"{"schema_version":2,"recomp_game_id":"banjorecomp"}"#,
+            r#"{"schema_version":"1","recomp_game_id":"banjorecomp"}"#,
+            r#"{"schema_version":1.0,"recomp_game_id":"banjorecomp"}"#,
+            r#"{"recomp_game_id":"banjorecomp"}"#,
+            r#"{"schema_version":1,"launcher":"quiver"}"#,
+            r#"{"schema_version":1,"recomp_game_id":"banjorecomp","auto_unlock":true}"#,
+            r#"{"schema_version":1,"recomp_game_id":""}"#,
+            r#"{"schema_version":1,"recomp_game_id":"banjorecomp","launcher":null}"#,
+            r#"{"schema_version":1,"canonical_game_id":"Rare.Banjo-Kazooie"}"#,
+            r#"{"schema_version":1,"recomp_game_id":"banjorecomp","save_dir":"../../outside"}"#,
+            r#"{"schema_version":1,"recomp_game_id":"banjorecomp","save_dir":"/abs/../etc"}"#,
+            r#"{"schema_version":1,"recomp_game_id":"banjorecomp","save_dir":"saves\\..\\..\\x"}"#,
+            r#"{"schema_version":1,"recomp_game_id":"banjorecomp","save_dir":"saves\u0000x"}"#,
+            "not json",
+        ] {
+            write(bad);
+            assert!(read_sidecar(&root).is_none(), "accepted {}", bad);
+        }
+        let long = format!(r#"{{"schema_version":1,"recomp_game_id":"x","launcher":"{}"}}"#, "a".repeat(65));
+        write(&long);
+        assert!(read_sidecar(&root).is_none(), "launcher over 64 chars");
+
+        let mut padded = br#"{"schema_version":1,"recomp_game_id":"banjorecomp"}"#.to_vec();
+        padded.resize(SIDECAR_MAX_BYTES as usize, b' ');
+        fs::write(root.join(SIDECAR_FILE_NAME), &padded).unwrap();
+        assert!(read_sidecar(&root).is_some(), "exactly 64 KiB is read");
+        padded.push(b' ');
+        fs::write(root.join(SIDECAR_FILE_NAME), &padded).unwrap();
+        assert!(read_sidecar(&root).is_none(), "over 64 KiB is ignored");
+
+        write(r#"{"schema_version":1,"canonical_game_id":"rare.banjo_kazooie","save_dir":"/abs/saves..old"}"#);
+        let hint = read_sidecar(&root).expect("canonical id alone is enough");
+        assert_eq!(hint.recomp_game_id, None);
+        assert_eq!(hint.save_dir.as_deref(), Some(Path::new("/abs/saves..old")));
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

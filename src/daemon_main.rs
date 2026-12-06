@@ -57,6 +57,7 @@ fn print_help() {
          \t--api-key <key>           Save API key into credentials.json (never logged)\n\
          \t--sync-interval-ms <n>    Background sync interval in ms (default: 2500)\n\
          \t--no-notify               Disable OS desktop notifications\n\
+         \t--offline                 Local only: no cloud sync, no outbound network requests\n\
          \t-V, --version             Print version\n\
          \t-h, --help                Print help",
         env!("CARGO_PKG_VERSION")
@@ -181,6 +182,9 @@ pub fn run(args: &[String]) {
             "--no-notify" => {
                 cfg.notifications_enabled = false;
             }
+            "--offline" => {
+                cfg.offline_mode = true;
+            }
             other => {
                 crate::log_line!("Unknown argument: {}", other);
                 std::process::exit(2);
@@ -259,6 +263,9 @@ pub fn run(args: &[String]) {
         "[onehundod] IPC listening on {}",
         engine.config.socket_path.display()
     );
+    if engine.config.offline_mode {
+        crate::out_line!("[onehundod] Offline mode: cloud sync disabled; no outbound network requests");
+    }
     if let Some(addr) = runtime.health_addr {
         crate::out_line!("[onehundod] Game Health UI & API listening on http://{}", addr);
     }

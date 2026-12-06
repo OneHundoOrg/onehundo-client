@@ -220,6 +220,10 @@ pub struct DaemonConfig {
     /// keyring. Defaults to `<config_dir>/trusted-keys.json` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_keys_path: Option<PathBuf>,
+    /// `--offline`: no cloud sync worker, no device registration, no outbound request of any kind,
+    /// even when `platform_url` or credentials are on disk. Set per run, never saved.
+    #[serde(skip)]
+    pub offline_mode: bool,
 }
 
 impl Default for DaemonConfig {
@@ -250,6 +254,7 @@ impl Default for DaemonConfig {
             tracking_paused: false,
             watch_home_override: None,
             trusted_keys_path: None,
+            offline_mode: false,
         }
     }
 }

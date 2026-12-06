@@ -138,8 +138,8 @@ pub fn start_daemon_runtime(
         }));
     }
 
-    // Platform cloud sync worker
-    if engine.config.platform_url.is_some() {
+    // Platform cloud sync worker (never started with `--offline`)
+    if engine.config.platform_url.is_some() && !engine.config.offline_mode {
         let eng = Arc::clone(&engine);
         let sd = Arc::clone(&shutdown);
         let ext = external_stop.clone();

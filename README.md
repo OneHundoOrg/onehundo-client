@@ -36,6 +36,20 @@ systemctl --user disable --now onehundod.service
 rm ~/.config/systemd/user/onehundod.service && systemctl --user daemon-reload
 ```
 
+## Local only, no account
+
+`onehundod` evaluates packs and records unlocks on your machine with no login. It sends nothing until you sign in to sync. `onehundod --offline` turns off cloud sync and every other outbound request, even when a platform URL or credentials are saved.
+
+## Launchers
+
+Launchers talk to the daemon over loopback (`127.0.0.1:19850`):
+
+- `POST /v1/launchers/report`: a game started or stopped (`recomp_game_id`, `canonical_game_id`, `app_id`, `executable`, `save_dir`).
+- `GET /v1/launchers/status`: what launchers have reported.
+- `GET /v1/launchers/achievements`: read-only achievement list for one game, with local unlock state, for an in-launcher overlay.
+
+A build tool can instead place `onehundo.sidecar.json` beside the game binary. On Linux the daemon finds it while scanning running processes and watches its `save_dir`, so the game is recognised however it is started. The format is `schemas/pack/sidecar.schema.json` in `onehundo-protocol`; the guide is [`docs/integrations/launchers.md`](../onehundo-protocol/docs/integrations/launchers.md).
+
 ## Rules
 
 Follow workspace [`AGENTS.md`](../AGENTS.md) for shared engineering and security invariants and [`DESIGN.md`](../DESIGN.md) for product-facing copy and visual rules. Never commit ROMs, BIOSes, dumps, keys or game assets.

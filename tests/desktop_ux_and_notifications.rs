@@ -50,6 +50,7 @@ fn instant_game_active_notification_deduplicates_across_sessions_and_process_pol
             "recomp_launcher",
             Some("nintendo.oot.longshot.pc".to_string()),
             None,
+            None,
             Some("longshot".to_string()),
             None,
             None,
@@ -83,6 +84,7 @@ fn instant_game_active_notification_deduplicates_across_sessions_and_process_pol
         .report_launcher_game(
             "recomp_launcher",
             Some("nintendo.oot.longshot.pc".to_string()),
+            None,
             None,
             Some("longshot".to_string()),
             None,
@@ -130,6 +132,7 @@ fn instant_game_active_notification_deduplicates_across_sessions_and_process_pol
         .report_launcher_game(
             "recomp_launcher",
             Some("nintendo.oot.longshot.pc".to_string()),
+            None,
             None,
             Some("longshot".to_string()),
             None,
