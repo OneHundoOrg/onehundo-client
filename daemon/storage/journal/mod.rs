@@ -213,8 +213,41 @@ fn migrate_observation_idempotency_keys(conn: &Connection) -> Result<(), String>
           WHERE idempotency_key LIKE 'obs:%' AND sync_state <> 'SYNCED'",
         [],
     )
+    .map_err(|e| format!("failed migrating observation idempotency keys: {}", e))?;
+    requeue_rejected_legacy_observation_keys(conn)
+}
+
+/// From 2026-12-05 the platform rejected every legacy `obs:` key it received and keeps that
+/// answer for the event's (producer, session, sequence), and importers reuse deterministic
+/// observation IDs, so the evidence would never be sent again. Each such rejected row gets a
+/// follow-up row at the next sequence number with the contract's key; the rejected row stays as
+/// it was. Runs once per row: a session that already has a later sequence is skipped.
+fn requeue_rejected_legacy_observation_keys(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO event_journal (
+            producer_id, session_id, sequence_number, idempotency_key, canonical_game_id,
+            event_kind, key, int_value, float_value, string_value, occurred_at, progression_mode,
+            trust_tier, evidence_class, verification_state, raw_payload, created_at,
+            trust_classification, provenance_json)
+         SELECT producer_id, session_id, sequence_number + 1,
+            producer_id || ':' || session_id || ':' || (sequence_number + 1), canonical_game_id,
+            event_kind, key, int_value, float_value, string_value, occurred_at, progression_mode,
+            trust_tier, evidence_class, verification_state, raw_payload, CAST(strftime('%s', 'now') AS INTEGER),
+            trust_classification, provenance_json
+           FROM event_journal e
+          WHERE e.idempotency_key LIKE 'obs:%'
+            AND e.acceptance_status = 'REJECTED'
+            AND e.rejection_reason LIKE 'idempotency_key must match%'
+            AND NOT EXISTS (
+                SELECT 1 FROM event_journal later
+                 WHERE later.producer_id = e.producer_id
+                   AND later.session_id = e.session_id
+                   AND later.sequence_number > e.sequence_number)
+          ORDER BY e.id",
+        [],
+    )
     .map(|_| ())
-    .map_err(|e| format!("failed migrating observation idempotency keys: {}", e))
+    .map_err(|e| format!("failed requeueing rejected observation imports: {}", e))
 }
 
 /// Journals created before trust classification lack its two columns; old rows stay

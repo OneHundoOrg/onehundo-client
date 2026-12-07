@@ -898,3 +898,56 @@ fn reopening_journal_rewrites_unsent_legacy_observation_keys_only() {
     drop(conn);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reopening_journal_requeues_rejected_legacy_observation_keys_once() {
+    use onehundo_client::storage::journal::open_and_init_db;
+    let dir = common::temp_test_dir("plane_c_requeue_rejected");
+    let db_path = dir.join("journal.db");
+    {
+        let conn = open_and_init_db(&db_path).expect("open journal");
+        for (session, acceptance, reason) in [
+            ("s-rejected", "REJECTED", "idempotency_key must match <producer_id>:<session_id>:<sequence_number>"),
+            ("s-other", "REJECTED", "occurred_at is invalid, predates minimum plausible date, or is too far in the future"),
+            ("s-accepted", "ACCEPTED", ""),
+        ] {
+            conn.execute(
+                "INSERT INTO event_journal (producer_id, session_id, sequence_number, idempotency_key,
+                    canonical_game_id, event_kind, key, int_value, occurred_at, progression_mode, trust_tier,
+                    evidence_class, verification_state, raw_payload, sync_state, receipt_status,
+                    acceptance_status, rejection_reason, created_at)
+                 VALUES ('plane_c.longshot_save', ?1, 1, 'obs:' || ?1 || ':1', 'nintendo.oot.longshot.pc',
+                    'OBSERVATION_IMPORT', 'a06', 1, '2026-12-07T18:55:50Z', 'STANDARD', 'LOCAL',
+                    'LOCALLY_OBSERVED', 'UNVERIFIED', '{}', 'SYNCED', 'RECEIVED', ?2, NULLIF(?3, ''), 0)",
+                rusqlite::params![session, acceptance, reason],
+            )
+            .unwrap();
+        }
+    }
+    // Opening twice must queue the follow-up only once.
+    drop(open_and_init_db(&db_path).expect("reopen journal"));
+    let conn = open_and_init_db(&db_path).expect("reopen journal again");
+
+    let pending = fetch_pending_sync_events(&conn, 100).unwrap();
+    assert_eq!(pending.len(), 1);
+    let e = &pending[0];
+    assert_eq!(e.session_id, "s-rejected");
+    assert_eq!(e.sequence_number, 2);
+    assert_eq!(e.idempotency_key, "plane_c.longshot_save:s-rejected:2");
+    assert_eq!(e.key, "a06");
+    assert_eq!(e.int_value, Some(1));
+    assert_eq!(e.occurred_at, "2026-12-07T18:55:50Z");
+    assert_eq!(e.evidence_class, "LOCALLY_OBSERVED");
+
+    let original: (String, String) = conn
+        .query_row(
+            "SELECT idempotency_key, acceptance_status FROM event_journal
+              WHERE session_id = 's-rejected' AND sequence_number = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(original, ("obs:s-rejected:1".to_string(), "REJECTED".to_string()));
+    drop(conn);
+    let _ = fs::remove_dir_all(&dir);
+}
