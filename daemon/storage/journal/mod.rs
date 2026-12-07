@@ -222,6 +222,11 @@ fn migrate_observation_idempotency_keys(conn: &Connection) -> Result<(), String>
 /// observation IDs, so the evidence would never be sent again. Each such rejected row gets a
 /// follow-up row at the next sequence number with the contract's key; the rejected row stays as
 /// it was. Runs once per row: a session that already has a later sequence is skipped.
+///
+/// The follow-up carries the importer's own `verification_state` from `raw_payload` (Plane C:
+/// `UNVERIFIED`), never the column, which `mark_event_sync_outcome` overwrites with the platform's
+/// verdict. 0.1.9 copied the column, so its follow-ups said `REJECTED` and were refused as
+/// "flagged as rejected by producer"; those get one more follow-up the same way.
 fn requeue_rejected_legacy_observation_keys(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "INSERT INTO event_journal (
@@ -232,12 +237,25 @@ fn requeue_rejected_legacy_observation_keys(conn: &Connection) -> Result<(), Str
          SELECT producer_id, session_id, sequence_number + 1,
             producer_id || ':' || session_id || ':' || (sequence_number + 1), canonical_game_id,
             event_kind, key, int_value, float_value, string_value, occurred_at, progression_mode,
-            trust_tier, evidence_class, verification_state, raw_payload, CAST(strftime('%s', 'now') AS INTEGER),
+            trust_tier, evidence_class,
+            COALESCE(json_extract(raw_payload, '$.verification_state'), 'UNVERIFIED'),
+            raw_payload, CAST(strftime('%s', 'now') AS INTEGER),
             trust_classification, provenance_json
            FROM event_journal e
-          WHERE e.idempotency_key LIKE 'obs:%'
+          WHERE e.event_kind = 'OBSERVATION_IMPORT'
             AND e.acceptance_status = 'REJECTED'
-            AND e.rejection_reason LIKE 'idempotency_key must match%'
+            AND COALESCE(json_extract(e.raw_payload, '$.verification_state'), 'UNVERIFIED') <> 'REJECTED'
+            AND (
+                (e.idempotency_key LIKE 'obs:%'
+                 AND e.rejection_reason LIKE 'idempotency_key must match%')
+                OR (e.sequence_number > 1
+                 AND e.rejection_reason = 'event flagged as rejected by producer'
+                 AND EXISTS (
+                     SELECT 1 FROM event_journal first
+                      WHERE first.producer_id = e.producer_id
+                        AND first.session_id = e.session_id
+                        AND first.sequence_number = 1
+                        AND first.idempotency_key LIKE 'obs:%')))
             AND NOT EXISTS (
                 SELECT 1 FROM event_journal later
                  WHERE later.producer_id = e.producer_id
