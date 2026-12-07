@@ -904,40 +904,60 @@ fn reopening_journal_requeues_rejected_legacy_observation_keys_once() {
     use onehundo_client::storage::journal::open_and_init_db;
     let dir = common::temp_test_dir("plane_c_requeue_rejected");
     let db_path = dir.join("journal.db");
+    let key_reason = "idempotency_key must match <producer_id>:<session_id>:<sequence_number>";
+    let flagged = "event flagged as rejected by producer";
     {
         let conn = open_and_init_db(&db_path).expect("open journal");
-        for (session, acceptance, reason) in [
-            ("s-rejected", "REJECTED", "idempotency_key must match <producer_id>:<session_id>:<sequence_number>"),
-            ("s-other", "REJECTED", "occurred_at is invalid, predates minimum plausible date, or is too far in the future"),
-            ("s-accepted", "ACCEPTED", ""),
-        ] {
+        // As synced: the verdict was written back over `verification_state`; `raw_payload` keeps
+        // the importer's own `UNVERIFIED`.
+        let insert = |session: &str, seq: i64, key: &str, acceptance: &str, verification: &str, reason: &str| {
             conn.execute(
                 "INSERT INTO event_journal (producer_id, session_id, sequence_number, idempotency_key,
                     canonical_game_id, event_kind, key, int_value, occurred_at, progression_mode, trust_tier,
                     evidence_class, verification_state, raw_payload, sync_state, receipt_status,
                     acceptance_status, rejection_reason, created_at)
-                 VALUES ('plane_c.longshot_save', ?1, 1, 'obs:' || ?1 || ':1', 'nintendo.oot.longshot.pc',
+                 VALUES ('plane_c.longshot_save', ?1, ?2, ?3, 'nintendo.oot.longshot.pc',
                     'OBSERVATION_IMPORT', 'a06', 1, '2026-12-07T18:55:50Z', 'STANDARD', 'LOCAL',
-                    'LOCALLY_OBSERVED', 'UNVERIFIED', '{}', 'SYNCED', 'RECEIVED', ?2, NULLIF(?3, ''), 0)",
-                rusqlite::params![session, acceptance, reason],
+                    'LOCALLY_OBSERVED', ?4, '{\"verification_state\":\"UNVERIFIED\"}', 'SYNCED', 'RECEIVED',
+                    ?5, NULLIF(?6, ''), 0)",
+                rusqlite::params![session, seq, key, verification, acceptance, reason],
             )
             .unwrap();
-        }
+        };
+        // Rejected for its key, never requeued (0.1.7/0.1.8 journal).
+        insert("s-rejected", 1, "obs:s-rejected:1", "REJECTED", "REJECTED", key_reason);
+        // Rejected for its key, then 0.1.9's follow-up was refused as flagged by the producer.
+        insert("s-flagged", 1, "obs:s-flagged:1", "REJECTED", "REJECTED", key_reason);
+        insert("s-flagged", 2, "plane_c.longshot_save:s-flagged:2", "REJECTED", "REJECTED", flagged);
+        // Not ours to resend.
+        insert("s-other", 1, "obs:s-other:1", "REJECTED", "REJECTED", "occurred_at is invalid");
+        insert("s-accepted", 1, "obs:s-accepted:1", "ACCEPTED", "UNVERIFIED", "");
+        insert("s-new-flagged", 1, "plane_c.longshot_save:s-new-flagged:1", "REJECTED", "REJECTED", flagged);
     }
-    // Opening twice must queue the follow-up only once.
+    // Opening twice must queue each follow-up only once.
     drop(open_and_init_db(&db_path).expect("reopen journal"));
     let conn = open_and_init_db(&db_path).expect("reopen journal again");
 
-    let pending = fetch_pending_sync_events(&conn, 100).unwrap();
-    assert_eq!(pending.len(), 1);
-    let e = &pending[0];
-    assert_eq!(e.session_id, "s-rejected");
-    assert_eq!(e.sequence_number, 2);
-    assert_eq!(e.idempotency_key, "plane_c.longshot_save:s-rejected:2");
-    assert_eq!(e.key, "a06");
-    assert_eq!(e.int_value, Some(1));
-    assert_eq!(e.occurred_at, "2026-12-07T18:55:50Z");
-    assert_eq!(e.evidence_class, "LOCALLY_OBSERVED");
+    let mut pending = fetch_pending_sync_events(&conn, 100).unwrap();
+    pending.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    let got: Vec<(&str, i64, &str)> = pending
+        .iter()
+        .map(|e| (e.session_id.as_str(), e.sequence_number, e.idempotency_key.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("s-flagged", 3, "plane_c.longshot_save:s-flagged:3"),
+            ("s-rejected", 2, "plane_c.longshot_save:s-rejected:2"),
+        ]
+    );
+    for e in &pending {
+        assert_eq!(e.verification_state, "UNVERIFIED");
+        assert_eq!(e.key, "a06");
+        assert_eq!(e.int_value, Some(1));
+        assert_eq!(e.occurred_at, "2026-12-07T18:55:50Z");
+        assert_eq!(e.evidence_class, "LOCALLY_OBSERVED");
+    }
 
     let original: (String, String) = conn
         .query_row(
