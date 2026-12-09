@@ -37,3 +37,9 @@ strip = true
 opt-level = "s"
 lto = "fat"
 codegen-units = 1
+
+# Disk first: every tests/*.rs file links the whole crate (egui, winit, zbus) into its own
+# executable, and full debug info made each one hundreds of MB (about 60 GB on disk after two
+# weeks of builds). Line tables keep file:line in panics and backtraces.
+[profile.dev]
+debug = "line-tables-only"
