@@ -16,6 +16,7 @@ If you only have this repository, these rules are the minimum:
 - One daemon per user (`flock` on `$XDG_RUNTIME_DIR/onehundod.lock`). Tests must not touch the real user's saves or leave a `onehundod` running.
 - Pack and notification titles are clean canonical game titles; runtimes go in `pack_id`, matchers and provenance. No ROMs, BIOSes or game assets.
 - No new crate without the owner's yes.
+- Keep `[profile.dev] debug = "line-tables-only"`; delete `target/debug` after toolchain or `Cargo.lock` changes and releases (each `tests/*.rs` is a full-crate executable; old ones are never removed). See `../AGENTS.md` §8, build-output hygiene.
 
 ## Verify
 
