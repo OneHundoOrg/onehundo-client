@@ -2,6 +2,8 @@
 //! binary save (`progress.sav`) Plane C importer.
 //! Strictly isolated from `daemon/evaluation/`: emits `LOCALLY_OBSERVED` / `LOCAL` /
 //! `UNVERIFIED` provenance and preserves missing timestamps as `None` (`NULL`).
+//! Reports the base set `a01`–`a13` and the subset achievements a save can show (decision 0091);
+//! the rest of `a14`–`a43` arrive only as Plane B events from producer `longshot_pc`.
 
 use super::{
     resolve_mode, validate_observation_record, ImportOptions, ObservationRecord,
@@ -134,6 +136,120 @@ const DUNGEON_MILESTONES: &[DungeonMilestoneRule] = &[
         defeated_boss: 0x76eb_9d9e, // DefeatedEnemyNum.Enemy_DungeonBoss_Twinrova
     },
 ];
+
+// Subset achievements (`a14`–`a43`, decision 0063) read from the save (decision 0091).
+// Every key below is a saved `IsGet.<pouch content>` Bool (MurmurHash3 x86-32, seed 0 of the
+// full key name), checked against a real Longshot save: present, matching the player's progress
+// or 0 for what they had not got yet, and 0 in a fresh save. Ids with no such key (Epona, the
+// four bottles, Poes, the full inventory, deaths, no-damage fights, minigames) stay Plane B only.
+const IS_GET_OCARINA_TIME: u32 = 0x1da2_c511; // IsGet.Item_Ocarina_Time
+const IS_GET_WALLET_LARGE: u32 = 0xb503_1190; // IsGet.Item_Wallet_Large
+const IS_GET_QUIVER_LARGE: u32 = 0x2198_5b09; // IsGet.Item_Quiver_Large
+const IS_GET_BOMB_BAG_LARGE: u32 = 0x968a_5a79; // IsGet.Item_BombBag_Large
+const IS_GET_BULLET_BAG_LARGE: u32 = 0xb669_f025; // IsGet.Item_BulletBag_Large
+const IS_GET_SCALE_GOLD: u32 = 0xccc1_909a; // IsGet.Item_Scale_Gold
+const IS_GET_GAUNTLET_GOLD: u32 = 0x3ef1_5ec4; // IsGet.Armor_Adult_Gauntlet_Gold
+const IS_GET_LONGSHOT: u32 = 0x38ae_a3bb; // IsGet.Item_Longshot
+const IS_GET_GERUDO_CARD: u32 = 0x0e62_64c7; // IsGet.Item_Token_Gerudo
+const IS_GET_ARROW_LIGHT: u32 = 0x8637_bab4; // IsGet.Item_Arrow_Light
+const IS_GET_MASK_TRUTH: u32 = 0xf7d5_bd9c; // IsGet.Armor_Child_Mask_Truth
+const IS_GET_SWORD_BIGGORON: u32 = 0x3346_6812; // IsGet.Weapon_Sword_Biggoron
+
+const SONGS_OF_HYRULE: &[u32] = &[
+    0x01c2_0002, // Item_Melody_ZeldaLullaby
+    0xb492_ac33, // Item_Melody_EponaSong
+    0xd3f8_bfcc, // Item_Melody_SariaSong
+    0x165d_d1ad, // Item_Melody_SunSong
+    0x03b3_450e, // Item_Melody_TimeSong
+    0x2b39_dd4f, // Item_Melody_StormSong
+];
+const WARP_SONGS: &[u32] = &[
+    0xdc0a_0b54, // Item_Melody_ForestMinuet
+    0x4904_1ab9, // Item_Melody_FireBolero
+    0x3fa6_3986, // Item_Melody_WaterSerenade
+    0xc2fb_95f4, // Item_Melody_ShadowNocturne
+    0x802a_36a8, // Item_Melody_SpiritRequiem
+    0xd632_0ba4, // Item_Melody_LightPrelude
+];
+const GREAT_FAIRY_GIFTS: &[u32] = &[
+    0xb130_9073, // Item_FairyBless_MP
+    0x87ca_4826, // Item_FairyBless_MPDouble
+    0x944b_78be, // Item_FairyBless_DefenseDouble
+    0xfa04_e611, // Item_DinFire
+    0xffab_f058, // Item_FaroreWind
+    0x00b4_4241, // Item_NayruLove
+];
+// Small is the starting 10 sticks / 20 nuts, Large the last upgrade (30 / 40), as for the quiver.
+const DEKU_CAPACITY: &[u32] = &[
+    0xa10f_2dcf, // Item_StickBag_Large
+    0x9a5d_b0b6, // Item_NutBag_Large
+];
+// The Kokiri Tunic and Kokiri Boots are worn from the start and have no flag of their own.
+const FULL_EQUIPMENT: &[u32] = &[
+    0x405d_8a0f, // Weapon_Sword_Kokiri
+    0x7ae3_8e5b, // Weapon_Sword_Master
+    0x5217_da1e, // Weapon_Shield_Deku
+    0x2f81_7d54, // Weapon_Shield_Hylian
+    0x75e9_4e42, // Weapon_Shield_Mirror
+    0xae56_11af, // Armor_Adult_Goron
+    0x4f5a_929c, // Armor_Adult_Zora
+    0x5fa1_90e6, // Armor_Adult_HeavyBoot
+    0x1109_c920, // Armor_Adult_HoverBoot
+];
+// Either fills the third sword slot.
+const THIRD_SWORD: &[u32] = &[
+    0x1e82_4efa, // Weapon_Sword_Giant
+    0x3346_6812, // Weapon_Sword_Biggoron
+];
+const QUEST_ITEMS: &[u32] = &[
+    0xfcd8_d653, // Item_Medal_Forest
+    0x103a_0dc7, // Item_Medal_Fire
+    0xcf64_e780, // Item_Medal_Water
+    0x12d6_3ac6, // Item_Medal_Shadow
+    0xe269_df38, // Item_Medal_Spirit
+    0x9026_c187, // Item_Medal_Light
+    0x110b_83ec, // Item_Stone_Forest
+    0x8908_d6ad, // Item_Stone_Fire
+    0xeec3_83f5, // Item_Stone_Water
+    0xdd58_7ed8, // Item_AgonyStone
+    0x0e62_64c7, // Item_Token_Gerudo
+];
+const HEART_PICKUPS: &[u32] = &[
+    0xbb4e_20c9, // Obj_Heart_Container
+    0xe6aa_ab65, // Obj_Heart_Piece
+];
+
+/// A subset achievement unlocked when every `all_of` flag is set and, if `any_of` is not empty,
+/// at least one of `any_of`.
+struct FlagRule {
+    ach_id: &'static str,
+    title: &'static str,
+    all_of: &'static [u32],
+    any_of: &'static [u32],
+}
+
+const FLAG_RULES: &[FlagRule] = &[
+    FlagRule { ach_id: "a14", title: "Ocarina of Time", all_of: &[IS_GET_OCARINA_TIME], any_of: &[] },
+    FlagRule { ach_id: "a16", title: "Songs of Hyrule", all_of: SONGS_OF_HYRULE, any_of: &[] },
+    FlagRule { ach_id: "a17", title: "Warp Songs", all_of: WARP_SONGS, any_of: &[] },
+    FlagRule { ach_id: "a18", title: "Great Fairy Blessings", all_of: GREAT_FAIRY_GIFTS, any_of: &[] },
+    FlagRule { ach_id: "a20", title: "Giant's Wallet", all_of: &[IS_GET_WALLET_LARGE], any_of: &[] },
+    FlagRule { ach_id: "a21", title: "Biggest Quiver", all_of: &[IS_GET_QUIVER_LARGE], any_of: &[] },
+    FlagRule { ach_id: "a22", title: "Biggest Bomb Bag", all_of: &[IS_GET_BOMB_BAG_LARGE], any_of: &[] },
+    FlagRule { ach_id: "a23", title: "Biggest Bullet Bag", all_of: &[IS_GET_BULLET_BAG_LARGE], any_of: &[] },
+    FlagRule { ach_id: "a24", title: "Deku Capacity", all_of: DEKU_CAPACITY, any_of: &[] },
+    FlagRule { ach_id: "a25", title: "Golden Scale", all_of: &[IS_GET_SCALE_GOLD], any_of: &[] },
+    FlagRule { ach_id: "a26", title: "Golden Gauntlets", all_of: &[IS_GET_GAUNTLET_GOLD], any_of: &[] },
+    FlagRule { ach_id: "a27", title: "Longshot", all_of: &[IS_GET_LONGSHOT], any_of: &[] },
+    FlagRule { ach_id: "a28", title: "Gerudo's Card", all_of: &[IS_GET_GERUDO_CARD], any_of: &[] },
+    FlagRule { ach_id: "a29", title: "Light Arrows", all_of: &[IS_GET_ARROW_LIGHT], any_of: &[] },
+    FlagRule { ach_id: "a30", title: "Mask of Truth", all_of: &[IS_GET_MASK_TRUTH], any_of: &[] },
+    FlagRule { ach_id: "a31", title: "Biggoron's Sword", all_of: &[IS_GET_SWORD_BIGGORON], any_of: &[] },
+    FlagRule { ach_id: "a33", title: "Full Equipment", all_of: FULL_EQUIPMENT, any_of: THIRD_SWORD },
+];
+
+/// Achievements in the pack (`a01`–`a43`), for the import's "still locked" count.
+const PACK_ACHIEVEMENTS: usize = 43;
 
 #[derive(Debug, Clone)]
 pub struct ParsedLongshotSave {
@@ -393,7 +509,36 @@ pub fn parse_longshot_save_bytes(bytes: &[u8]) -> Result<ParsedLongshotSave, Str
         unlocked_achievements.push(("a13", "All Heart Containers"));
     }
 
-    // Sort canonically a01..a13
+    let flag_set = |hash: &u32| entries.get(hash).copied().unwrap_or(0) != 0;
+    for rule in FLAG_RULES {
+        if rule.all_of.iter().all(flag_set)
+            && (rule.any_of.is_empty() || rule.any_of.iter().any(flag_set))
+        {
+            unlocked_achievements.push((rule.ach_id, rule.title));
+        }
+    }
+
+    // a35: every medallion, Spiritual Stone and song, the Stone of Agony, the Gerudo's Card,
+    // 100 Gold Skulltula Tokens and 20 Heart Containers.
+    if QUEST_ITEMS.iter().all(flag_set)
+        && SONGS_OF_HYRULE.iter().all(flag_set)
+        && WARP_SONGS.iter().all(flag_set)
+        && skulltulas_raw >= 100
+        && max_hearts_quarters >= 80
+    {
+        unlocked_achievements.push(("a35", "Quest Status Complete"));
+    }
+
+    // a36: Ganon defeated on the starting three hearts, never having picked up a Heart Container
+    // or Piece of Heart. MaxLife must be in the save: its 12 default above is not evidence.
+    if ganon_defeated
+        && entries.get(&HASH_MAX_LIFE).copied() == Some(12)
+        && !HEART_PICKUPS.iter().any(flag_set)
+    {
+        unlocked_achievements.push(("a36", "Three-Heart Hero"));
+    }
+
+    // Sort canonically a01..a43
     unlocked_achievements.sort_by_key(|(id, _)| *id);
 
     // Heart Pieces formula derived from MaxLife quarter-hearts + loose piece stock:
@@ -524,8 +669,7 @@ pub fn parse_longshot_path(
         .expect("non-empty save_files checked");
 
     let mut records = Vec::new();
-    let total_milestones = 13usize;
-    let skipped_locked = total_milestones.saturating_sub(union_unlocks.len());
+    let skipped_locked = PACK_ACHIEVEMENTS.saturating_sub(union_unlocks.len());
 
     for (ach_id, (title, artifact_hash, src_file)) in union_unlocks {
         let seed = format!(
@@ -789,6 +933,133 @@ mod tests {
         assert_eq!(early.skulltulas_collected, 0);
         assert_eq!(early.heart_pieces, 0);
         assert_eq!(early.bosses_defeated, 0);
+    }
+
+    fn set(flags: &[u32]) -> Vec<(u32, u32)> {
+        flags.iter().map(|&h| (h, 1)).collect()
+    }
+
+    fn ids(bytes: &[u8]) -> Vec<&'static str> {
+        parse_longshot_save_bytes(bytes)
+            .unwrap()
+            .unlocked_achievements
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    #[test]
+    fn subset_flags_unlock_their_achievements() {
+        let mut flags = vec![
+            IS_GET_OCARINA_TIME,
+            IS_GET_WALLET_LARGE,
+            IS_GET_QUIVER_LARGE,
+            IS_GET_BOMB_BAG_LARGE,
+            IS_GET_BULLET_BAG_LARGE,
+            IS_GET_SCALE_GOLD,
+            IS_GET_GAUNTLET_GOLD,
+            IS_GET_LONGSHOT,
+            IS_GET_GERUDO_CARD,
+            IS_GET_ARROW_LIGHT,
+            IS_GET_MASK_TRUTH,
+            IS_GET_SWORD_BIGGORON,
+        ];
+        for group in [
+            SONGS_OF_HYRULE,
+            WARP_SONGS,
+            GREAT_FAIRY_GIFTS,
+            DEKU_CAPACITY,
+            FULL_EQUIPMENT,
+            QUEST_ITEMS,
+        ] {
+            flags.extend_from_slice(group);
+        }
+        flags.extend_from_slice(HEART_PICKUPS);
+        let mut scalars = set(&flags);
+        scalars.push((HASH_IS_GAME_CLEAR, 1));
+        let bytes = build_synthetic_longshot_save(100, 80, &[], &scalars, None, None);
+        let got = ids(&bytes);
+        for id in [
+            "a14", "a16", "a17", "a18", "a20", "a21", "a22", "a23", "a24", "a25", "a26", "a27",
+            "a28", "a29", "a30", "a31", "a33", "a35",
+        ] {
+            assert!(got.contains(&id), "{id} missing from {got:?}");
+        }
+        // Not readable from a save (Plane B only), and a36 needs no heart pickups.
+        for id in ["a15", "a19", "a32", "a34", "a36", "a37", "a38", "a39", "a40", "a41", "a42", "a43"] {
+            assert!(!got.contains(&id), "{id} must not unlock from a save");
+        }
+        let mut sorted = got.clone();
+        sorted.sort();
+        assert_eq!(got, sorted);
+    }
+
+    #[test]
+    fn subset_flags_need_every_key_set() {
+        // Present but 0 is not an unlock, and one missing song keeps the group locked.
+        let mut scalars: Vec<(u32, u32)> = vec![(IS_GET_LONGSHOT, 0), (IS_GET_SCALE_GOLD, 0)];
+        scalars.extend(set(&SONGS_OF_HYRULE[..5]));
+        scalars.extend(set(FULL_EQUIPMENT)); // no third sword
+        let bytes = build_synthetic_longshot_save(0, 12, &[], &scalars, None, None);
+        let got = ids(&bytes);
+        for id in ["a16", "a25", "a27", "a33"] {
+            assert!(!got.contains(&id), "{id} unlocked from {got:?}");
+        }
+
+        let mut scalars = set(FULL_EQUIPMENT);
+        scalars.push((THIRD_SWORD[0], 1)); // Giant's Knife fills the slot too
+        let bytes = build_synthetic_longshot_save(0, 12, &[], &scalars, None, None);
+        assert!(ids(&bytes).contains(&"a33"));
+    }
+
+    #[test]
+    fn quest_status_needs_tokens_and_hearts() {
+        let mut flags = QUEST_ITEMS.to_vec();
+        flags.extend_from_slice(SONGS_OF_HYRULE);
+        flags.extend_from_slice(WARP_SONGS);
+        let bytes = build_synthetic_longshot_save(99, 80, &[], &set(&flags), None, None);
+        assert!(!ids(&bytes).contains(&"a35"));
+        let bytes = build_synthetic_longshot_save(100, 76, &[], &set(&flags), None, None);
+        assert!(!ids(&bytes).contains(&"a35"));
+        let bytes = build_synthetic_longshot_save(100, 80, &[], &set(&flags), None, None);
+        assert!(ids(&bytes).contains(&"a35"));
+    }
+
+    #[test]
+    fn three_heart_hero_needs_ganon_three_hearts_and_no_pickups() {
+        let clear = [(HASH_IS_GAME_CLEAR, 1)];
+        let bytes = build_synthetic_longshot_save(0, 12, &[], &clear, None, None);
+        assert!(ids(&bytes).contains(&"a36"));
+
+        // Not beaten yet.
+        let bytes = build_synthetic_longshot_save(0, 12, &[], &[], None, None);
+        assert!(!ids(&bytes).contains(&"a36"));
+        // More than three hearts.
+        let bytes = build_synthetic_longshot_save(0, 16, &[], &clear, None, None);
+        assert!(!ids(&bytes).contains(&"a36"));
+        // A Piece of Heart picked up (MaxLife not yet raised).
+        let bytes = build_synthetic_longshot_save(
+            0,
+            12,
+            &[],
+            &[(HASH_IS_GAME_CLEAR, 1), (HEART_PICKUPS[1], 1)],
+            None,
+            None,
+        );
+        assert!(!ids(&bytes).contains(&"a36"));
+    }
+
+    /// Prints what the importer reads from a real save. Never run by default (no real data in
+    /// the repo); point it at a copy: `LONGSHOT_SAVE=/tmp/x/progress.sav cargo test --offline \
+    /// --lib longshot::tests::real_save_report -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_save_report() {
+        let path = std::env::var("LONGSHOT_SAVE").expect("set LONGSHOT_SAVE to a progress.sav copy");
+        let parsed = parse_longshot_save_bytes(&fs::read(path).unwrap()).unwrap();
+        for (id, title) in &parsed.unlocked_achievements {
+            crate::out_line!("{id} {title}");
+        }
     }
 
     #[test]
