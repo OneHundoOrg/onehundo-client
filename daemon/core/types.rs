@@ -222,6 +222,9 @@ pub enum LifecycleSignal {
     SoftReset,
     HardReset,
     FrameGap,
+    /// `ONEHUNDO_SIGNAL_CHEAT_TOGGLE` (protocol `client-and-ipc.md` §5): a cheat, debug menu,
+    /// noclip, memory editor or similar was turned on.
+    CheatToggle,
 }
 
 impl LifecycleSignal {
@@ -232,6 +235,7 @@ impl LifecycleSignal {
             3 => Some(Self::SoftReset),
             4 => Some(Self::HardReset),
             5 => Some(Self::FrameGap),
+            6 => Some(Self::CheatToggle),
             _ => None,
         }
     }
@@ -243,6 +247,7 @@ impl LifecycleSignal {
             "SOFT_RESET" => Some(Self::SoftReset),
             "HARD_RESET" => Some(Self::HardReset),
             "FRAME_GAP" => Some(Self::FrameGap),
+            "CHEAT_TOGGLE" => Some(Self::CheatToggle),
             _ => None,
         }
     }
@@ -254,6 +259,17 @@ impl LifecycleSignal {
             Self::SoftReset => "SOFT_RESET",
             Self::HardReset => "HARD_RESET",
             Self::FrameGap => "FRAME_GAP",
+            Self::CheatToggle => "CHEAT_TOGGLE",
+        }
+    }
+
+    /// The fair-play violation this signal is by itself. `FRAME_GAP` becomes one only past the
+    /// session's gap limit (`excessive_frame_gap`), so it is not listed here.
+    pub fn fair_play_violation(&self) -> Option<FairPlayViolation> {
+        match self {
+            Self::SaveStateLoad => Some(FairPlayViolation::SaveStateLoad),
+            Self::CheatToggle => Some(FairPlayViolation::CheatToggle),
+            Self::NormalFrame | Self::SoftReset | Self::HardReset | Self::FrameGap => None,
         }
     }
 }

@@ -724,8 +724,8 @@ impl DaemonEngine {
 
         let eval_start = Instant::now();
 
-        if lifecycle_signal == LifecycleSignal::SaveStateLoad {
-            let _ = self.apply_fair_play_violation(session_id, FairPlayViolation::SaveStateLoad);
+        if let Some(violation) = lifecycle_signal.fair_play_violation() {
+            let _ = self.apply_fair_play_violation(session_id, violation);
         }
 
         let max_gaps = self.config.plane_a_max_frame_gaps_before_downgrade;
@@ -961,6 +961,9 @@ impl DaemonEngine {
                         eval.reset_all_hit_counts();
                     }
                 }
+            }
+            LifecycleSignal::CheatToggle => {
+                let _ = self.apply_fair_play_violation(session_id, FairPlayViolation::CheatToggle);
             }
             LifecycleSignal::NormalFrame => {}
         }

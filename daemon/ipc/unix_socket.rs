@@ -350,10 +350,14 @@ fn handle_ipc_client(
             MSG_LIFECYCLE_SIGNAL => {
                 if let Ok(lp) = serde_json::from_str::<LifecyclePayload>(&payload_str) {
                     if let Some(sid) = active_session_id.as_deref() {
-                        if lp.cheat_toggle == Some(true) {
+                        // `ONEHUNDO_SIGNAL_CHEAT_TOGGLE` (6) arrives with `"cheat_toggle": true` too,
+                        // which daemons accepted before value 6 existed; record it once either way.
+                        let sig = parse_signal(&lp.signal);
+                        if lp.cheat_toggle == Some(true) && sig != Some(LifecycleSignal::CheatToggle) {
                             let _ = engine
                                 .apply_fair_play_violation(sid, FairPlayViolation::CheatToggle);
-                        } else if let Some(sig) = parse_signal(&lp.signal) {
+                        }
+                        if let Some(sig) = sig {
                             let _ = engine.handle_lifecycle_signal(sid, sig, lp.frame_gap_count);
                         }
                     }

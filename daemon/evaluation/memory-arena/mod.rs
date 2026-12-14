@@ -440,7 +440,7 @@ impl MemoryArenaEvaluatorState {
                 self.reset_all_hit_counts();
                 rewound = true;
             }
-            LifecycleSignal::NormalFrame | LifecycleSignal::FrameGap => {}
+            LifecycleSignal::NormalFrame | LifecycleSignal::FrameGap | LifecycleSignal::CheatToggle => {}
         }
 
         self.frames_evaluated += 1;

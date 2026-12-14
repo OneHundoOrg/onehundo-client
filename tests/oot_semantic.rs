@@ -8,8 +8,10 @@ mod common;
 use ed25519_dalek::{Signer, SigningKey};
 use onehundo_client::core::config::DaemonConfig;
 use onehundo_client::core::engine::DaemonEngine;
-use onehundo_client::core::types::{IngestionPlane, ProgressionMode, TrustTier};
+use onehundo_client::core::types::{IngestionPlane, LifecycleSignal, ProgressionMode, TrustTier};
 use onehundo_client::evaluation::semantic_events::SemanticEventPayload;
+use onehundo_client::ipc::unix_socket::start_unix_ipc_server;
+use onehundo_client::ipc::wire::{write_wire_frame, MSG_EVENT_PUBLISH, MSG_GOODBYE, MSG_HELLO, MSG_LIFECYCLE_SIGNAL};
 use onehundo_client::packs::matcher::MatchQuery;
 use onehundo_client::packs::signature::pack_signing_message;
 use onehundo_client::storage::state::list_trophies;
@@ -17,8 +19,11 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 const GAME: &str = "nintendo.oot.longshot.pc";
 const PRODUCER: &str = "longshot_pc";
@@ -243,3 +248,78 @@ fn only_an_enabled_listed_producer_is_trusted_on_the_signed_pack() {
     assert_eq!(journal(&engine, "a05").0, "SELF_REPORTED", "a pack that never opted into Plane B");
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn session_state(engine: &DaemonEngine, sid: &str) -> (Option<String>, String) {
+    let sessions = engine.sessions.lock().unwrap();
+    let s = sessions.get(sid).expect("session");
+    (s.fair_play_violation.clone(), s.trust_classification.as_str().to_string())
+}
+
+/// `ONEHUNDO_SIGNAL_CHEAT_TOGGLE`: a cheat or debug tool turned on is a fair-play violation
+/// (`cheat_toggle`), like a save-state load. Earlier unlocks stay TRUSTED; later ones in the session
+/// are SELF_REPORTED, and progress is kept.
+#[test]
+fn cheat_toggle_signal_makes_later_unlocks_self_reported() {
+    let dir = common::temp_test_dir("oot_semantic_cheat");
+    let engine = engine(&dir, true);
+    let sid = "0d0d0d0d-0000-4000-8000-000000000001";
+    session(&engine, sid, ProgressionMode::Standard);
+    assert_eq!(unlock(&engine, sid, 1, "a06"), vec!["a06".to_string()]);
+    assert_eq!(journal(&engine, "a06").0, "TRUSTED");
+
+    engine.handle_lifecycle_signal(sid, LifecycleSignal::CheatToggle, 0).unwrap();
+    assert_eq!(session_state(&engine, sid), (Some("cheat_toggle".into()), "SELF_REPORTED".into()));
+    assert_eq!(unlock(&engine, sid, 2, "a07"), vec!["a07".to_string()], "progress is kept");
+    assert_eq!(journal(&engine, "a07").0, "SELF_REPORTED");
+    assert_eq!(journal(&engine, "a06").0, "TRUSTED", "earlier unlocks are not reclassified");
+
+    // Resets are not violations.
+    let clean = "0d0d0d0d-0000-4000-8000-000000000002";
+    session(&engine, clean, ProgressionMode::Standard);
+    engine.handle_lifecycle_signal(clean, LifecycleSignal::SoftReset, 0).unwrap();
+    engine.handle_lifecycle_signal(clean, LifecycleSignal::HardReset, 0).unwrap();
+    assert_eq!(session_state(&engine, clean), (None, "TRUSTED".into()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The IPC handler takes the new signal value, the reference transports' payload (value 6 plus
+/// `cheat_toggle`) and the older `cheat_toggle`-only payload alike.
+#[test]
+fn cheat_toggle_lifecycle_payloads_over_ipc() {
+    for (n, payload) in [
+        r#"{"signal":6,"frame_gap_count":0}"#,
+        r#"{"signal":6,"frame_gap_count":0,"cheat_toggle":true}"#,
+        r#"{"signal":"CHEAT_TOGGLE"}"#,
+        r#"{"signal":1,"frame_gap_count":0,"cheat_toggle":true}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = common::temp_test_dir("oot_semantic_cheat_ipc");
+        let engine = engine(&dir, true);
+        let sock = dir.join("oh.sock");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server = start_unix_ipc_server(Arc::clone(&engine), &sock, Arc::clone(&shutdown)).unwrap();
+        let sid = format!("0e0e0e0e-0000-4000-8000-00000000000{}", n);
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let hello = json!({"canonical_game_id": GAME, "producer_id": PRODUCER, "session_id": sid,
+                           "plane": 2, "progression_mode": 1, "trust_tier": 2}).to_string();
+        let (_, ack) = common::send_and_recv(&mut stream, MSG_HELLO, 0, &hello);
+        assert!(ack.contains(&sid), "{}", ack);
+        write_wire_frame(&mut stream, MSG_LIFECYCLE_SIGNAL, 0, payload.as_bytes()).unwrap();
+        // Frames on one connection are handled in order: once this event is acked, so is the signal.
+        let ev = json!({"event_type": "UNLOCK_REQUEST", "canonical_game_id": GAME, "producer_id": PRODUCER,
+                        "session_id": sid, "sequence_number": 1, "key": "a08", "int_value": 1}).to_string();
+        let (_, ack) = common::send_and_recv(&mut stream, MSG_EVENT_PUBLISH, 1, &ev);
+        assert!(ack.contains("\"status\":\"ok\""), "{}", ack);
+        assert_eq!(session_state(&engine, &sid), (Some("cheat_toggle".into()), "SELF_REPORTED".into()), "{}", payload);
+        assert_eq!(journal(&engine, "a08").0, "SELF_REPORTED", "{}", payload);
+        write_wire_frame(&mut stream, MSG_GOODBYE, 0, b"").unwrap();
+        shutdown.store(true, Ordering::Relaxed);
+        drop(stream);
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
