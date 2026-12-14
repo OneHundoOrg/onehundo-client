@@ -3,11 +3,12 @@
 //! A derived label, never a fifth dimension: it doesn't change `progression_mode`, `trust_tier`,
 //! `evidence_class` or `verification_state`. An event is `TRUSTED` only when it is live runtime
 //! evidence from a pack verified with a trusted publisher key, in a session with no fair-play
-//! violation, and not `REJECTED`. Save, trophy and export imports, manual records, and packs that
-//! are unsigned, signed by an unknown key or invalid are always `SELF_REPORTED`. The platform
-//! re-derives the value and never upgrades it.
+//! violation, and not `REJECTED`; a Plane B event also needs a producer the pack enables and lists
+//! (ADR-005). Save, trophy and export imports, manual records, and packs that are unsigned, signed
+//! by an unknown key or invalid are always `SELF_REPORTED`. The platform re-derives the value and
+//! never upgrades it.
 
-use crate::core::types::{EventKind, EvidenceClass, VerificationState};
+use crate::core::types::{EventKind, EvidenceClass, IngestionPlane, VerificationState};
 use crate::packs::manifest::LoadedPack;
 use crate::packs::signature::PackVerificationStatus;
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,9 @@ pub struct EventProvenance {
     pub pack_key_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_key_fingerprint: Option<String>,
+    /// Plane of a `LIVE_RUNTIME` event (ADR-005); absent on imports and on rows journaled before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingestion_plane: Option<IngestionPlane>,
 }
 
 impl EventProvenance {
@@ -95,6 +99,7 @@ impl EventProvenance {
             pack_verification: None,
             pack_key_id: None,
             pack_key_fingerprint: None,
+            ingestion_plane: None,
         }
     }
 
@@ -110,15 +115,30 @@ impl EventProvenance {
         }
         p
     }
+
+    /// A live event from `plane` (Plane A or B; never Plane C, which is a file import).
+    pub fn live(pack: Option<&LoadedPack>, plane: IngestionPlane) -> Self {
+        debug_assert!(plane != IngestionPlane::ExternalObservation);
+        Self { ingestion_plane: Some(plane), ..Self::with_pack(SourceKind::LiveRuntime, pack) }
+    }
+}
+
+/// ADR-005: the pack enables `profiles.semantic` and lists `producer_id` in its `producer_ids`.
+pub fn semantic_producer_allowed(pack: Option<&LoadedPack>, producer_id: &str) -> bool {
+    pack.and_then(|p| p.manifest.profiles.semantic.as_ref())
+        .is_some_and(|s| s.enabled && s.producer_ids.iter().any(|pid| pid == producer_id))
 }
 
 /// The daemon rule (§4.2). `session_fair_play_clean` is false for events outside a known session.
+/// `producer_allowed` is `semantic_producer_allowed` for the event's producer; it is required
+/// unless the event is Plane A, and a live event without a plane counts as Plane B (rule 6).
 pub fn derive_trust_classification(
     event_kind: EventKind,
     evidence_class: EvidenceClass,
     verification_state: VerificationState,
     provenance: &EventProvenance,
     session_fair_play_clean: bool,
+    producer_allowed: bool,
 ) -> TrustClassification {
     let live = provenance.source_kind == SourceKind::LiveRuntime
         && event_kind != EventKind::ObservationImport
@@ -129,7 +149,8 @@ pub fn derive_trust_classification(
     let trusted = live
         && provenance.pack_verification == Some(PackVerificationStatus::VerifiedTrustedKey)
         && session_fair_play_clean
-        && verification_state != VerificationState::Rejected;
+        && verification_state != VerificationState::Rejected
+        && (provenance.ingestion_plane == Some(IngestionPlane::MemoryArena) || producer_allowed);
     if trusted {
         TrustClassification::Trusted
     } else {
@@ -144,6 +165,7 @@ mod tests {
     fn prov(kind: SourceKind, status: Option<PackVerificationStatus>) -> EventProvenance {
         EventProvenance {
             pack_verification: status,
+            ingestion_plane: (kind == SourceKind::LiveRuntime).then_some(IngestionPlane::SemanticEvent),
             ..EventProvenance::new(kind)
         }
     }
@@ -152,7 +174,7 @@ mod tests {
     fn only_live_trusted_key_clean_sessions_are_trusted() {
         use PackVerificationStatus::*;
         let trusted = prov(SourceKind::LiveRuntime, Some(VerifiedTrustedKey));
-        let d = |k, e, v, p: &EventProvenance, clean| derive_trust_classification(k, e, v, p, clean);
+        let d = |k, e, v, p: &EventProvenance, clean| derive_trust_classification(k, e, v, p, clean, true);
         let ok = TrustClassification::Trusted;
         let sr = TrustClassification::SelfReported;
         assert_eq!(d(EventKind::UnlockRequest, EvidenceClass::DirectIntegrationEvent, VerificationState::Verified, &trusted, true), ok);
@@ -172,8 +194,25 @@ mod tests {
     }
 
     #[test]
+    fn plane_b_needs_an_enabled_listed_producer_and_plane_a_does_not() {
+        use PackVerificationStatus::VerifiedTrustedKey;
+        let unlock = |p: &EventProvenance, allowed| {
+            derive_trust_classification(EventKind::UnlockRequest, EvidenceClass::RuntimeObserved, VerificationState::Verified, p, true, allowed)
+        };
+        let plane_b = prov(SourceKind::LiveRuntime, Some(VerifiedTrustedKey));
+        assert_eq!(unlock(&plane_b, true), TrustClassification::Trusted);
+        assert_eq!(unlock(&plane_b, false), TrustClassification::SelfReported, "the plane decides, not evidence_class");
+        let no_plane = EventProvenance { ingestion_plane: None, ..plane_b.clone() };
+        assert_eq!(unlock(&no_plane, false), TrustClassification::SelfReported, "a missing plane counts as Plane B");
+        let plane_a = EventProvenance { ingestion_plane: Some(IngestionPlane::MemoryArena), ..plane_b };
+        assert_eq!(unlock(&plane_a, false), TrustClassification::Trusted);
+    }
+
+    #[test]
     fn provenance_serializes_to_the_openapi_shape() {
         let v = serde_json::to_value(prov(SourceKind::FileImport, Some(PackVerificationStatus::Unsigned))).unwrap();
         assert_eq!(v, serde_json::json!({"source_kind": "FILE_IMPORT", "pack_verification": "UNSIGNED"}));
+        let live = serde_json::to_value(EventProvenance::live(None, IngestionPlane::MemoryArena)).unwrap();
+        assert_eq!(live, serde_json::json!({"source_kind": "LIVE_RUNTIME", "ingestion_plane": "MEMORY_ARENA"}));
     }
 }

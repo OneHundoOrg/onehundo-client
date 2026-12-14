@@ -396,15 +396,29 @@ fn protocol_trust_cases_match_the_daemon_rule() {
     let path = common::protocol_root().join("conformance/fixtures/trust/classification-cases.json");
     let fixture: Value = serde_json::from_str(&fs::read_to_string(&path).expect("classification-cases.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
-    assert!(cases.len() >= 10);
+    assert!(cases.len() >= 28, "ADR-005 and CHEAT_TOGGLE cases present");
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let event_kind = EventKind::from_str_strict(case["event_kind"].as_str().unwrap()).unwrap();
         let evidence = EvidenceClass::from_str_strict(case["evidence_class"].as_str().unwrap()).unwrap();
         let verification = VerificationState::from_str_strict(case["verification_state"].as_str().unwrap()).unwrap();
         let provenance: EventProvenance = parse(&case["provenance"]);
-        let clean = case["session_fair_play_clean"].as_bool().unwrap();
-        let got = derive_trust_classification(event_kind, evidence, verification, &provenance, clean);
+        // Lifecycle signals the session sent first: the daemon's own mapping decides which are violations.
+        let violated = case["session_lifecycle_signals"].as_array().is_some_and(|signals| {
+            signals.iter().any(|sig| {
+                LifecycleSignal::from_str_strict(sig.as_str().unwrap())
+                    .expect("known lifecycle signal")
+                    .fair_play_violation()
+                    .is_some()
+            })
+        });
+        let clean = case["session_fair_play_clean"].as_bool().unwrap() && !violated;
+        // ADR-005: the matched pack enables profiles.semantic and lists the producer.
+        let semantic = &case["pack_semantic"];
+        let producer = &case["producer_id"];
+        let allowed = semantic["enabled"] == true
+            && semantic["producer_ids"].as_array().is_some_and(|ids| ids.contains(producer));
+        let got = derive_trust_classification(event_kind, evidence, verification, &provenance, clean, allowed);
         assert_eq!(got.as_str(), case["expected"]["daemon"].as_str().unwrap(), "{}", name);
     }
 }

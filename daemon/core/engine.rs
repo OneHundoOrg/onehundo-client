@@ -7,7 +7,7 @@ use crate::core::process_monitor::{
     match_running_processes, scan_running_processes, DetectedProcessMatch, ProcessInfo,
 };
 use crate::core::session::{SessionInfo, SessionManager};
-use crate::core::trust::SourceKind;
+use crate::core::trust::{semantic_producer_allowed, SourceKind};
 use crate::core::types::{
     now_rfc3339, FairPlayViolation, IngestionPlane, LifecycleSignal, ProgressionMode, TrustTier,
     VerificationState,
@@ -494,7 +494,7 @@ impl DaemonEngine {
         mode: ProgressionMode,
         trust: TrustTier,
     ) -> (SessionInfo, Option<PackMatchResult>) {
-        let (matched, game_title, edition_or_pack, pack_verification) = {
+        let (matched, game_title, edition_or_pack, pack_verification, producer_allowed) = {
             let reg = self.packs.lock().unwrap();
             if let Some((pack, r)) = reg.match_pack(&query) {
                 (
@@ -502,9 +502,10 @@ impl DaemonEngine {
                     Some(pack.manifest.title.clone()),
                     Some(format_edition_or_pack(pack)),
                     Some(pack.verification.status),
+                    semantic_producer_allowed(Some(pack), &producer_id),
                 )
             } else {
-                (None, None, None, None)
+                (None, None, None, None, false)
             }
         };
         let pack_id = matched.as_ref().map(|m| m.pack_id.clone());
@@ -526,7 +527,7 @@ impl DaemonEngine {
             );
             match sessions.get_mut(&started.session_id) {
                 Some(s) => {
-                    s.set_pack_verification(pack_verification);
+                    s.set_pack(pack_verification, producer_allowed);
                     s.clone()
                 }
                 None => started,
@@ -723,8 +724,8 @@ impl DaemonEngine {
 
         let eval_start = Instant::now();
 
-        if lifecycle_signal == LifecycleSignal::SaveStateLoad {
-            let _ = self.apply_fair_play_violation(session_id, FairPlayViolation::SaveStateLoad);
+        if let Some(violation) = lifecycle_signal.fair_play_violation() {
+            let _ = self.apply_fair_play_violation(session_id, violation);
         }
 
         let max_gaps = self.config.plane_a_max_frame_gaps_before_downgrade;
@@ -960,6 +961,9 @@ impl DaemonEngine {
                         eval.reset_all_hit_counts();
                     }
                 }
+            }
+            LifecycleSignal::CheatToggle => {
+                let _ = self.apply_fair_play_violation(session_id, FairPlayViolation::CheatToggle);
             }
             LifecycleSignal::NormalFrame => {}
         }
