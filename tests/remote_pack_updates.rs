@@ -93,7 +93,7 @@ fn installs_only_trusted_matching_archives_reloads_and_never_refetches_refused_o
         r.insert("/packs/forks.onehundo".into(), forks.clone());
         r.insert("/packs/bbport.onehundo".into(), bbport.clone());
         let index = json!({ "packs": [
-            entry(&base, "nintendo.oot.longshot.pc", "0.4.0", "/packs/longshot.onehundo", &longshot),
+            entry(&base, "nintendo.oot.longshot.pc", "0.4.1", "/packs/longshot.onehundo", &longshot),
             // Unsigned: refused under the trusted-only rule.
             entry(&base, "nintendo.oot.forks", "0.3.0", "/packs/forks.onehundo", &forks),
             // The archive is bbport 0.7.2, not the 9.9.9 the index names.
@@ -108,7 +108,7 @@ fn installs_only_trusted_matching_archives_reloads_and_never_refetches_refused_o
     assert!(eng.packs.lock().unwrap().get("nintendo.oot.longshot.pc").is_none());
 
     let summary = eng.update_packs_from_platform().expect("pack update");
-    assert_eq!(summary.installed, vec!["nintendo.oot.longshot.pc 0.4.0".to_string()]);
+    assert_eq!(summary.installed, vec!["nintendo.oot.longshot.pc 0.4.1".to_string()]);
     let refused: HashMap<_, _> = summary.refused.iter().cloned().collect();
     assert!(refused["nintendo.oot.forks"].contains("not signed with a trusted key"), "{:?}", refused);
     assert!(refused["sony.bloodborne.bbport.pc"].contains("another pack or version"), "{:?}", refused);

@@ -82,7 +82,7 @@ fn validates_oot_longshot_production_pack() {
         loaded.mapped_oap_edition.as_deref(),
         Some("nintendo-provisional-oot-switch2")
     );
-    assert_eq!(loaded.manifest.pack_version.as_deref(), Some("0.4.0"));
+    assert_eq!(loaded.manifest.pack_version.as_deref(), Some("0.4.1"));
     // a01-a13 keep their IDs and catalog mapping (decision 0055); a14-a43 are catalog subsets.
     assert_eq!(loaded.manifest.achievements.len(), 43);
     assert_eq!(loaded.manifest.achievements[0].canonical_achievement_id, "a01");
@@ -108,7 +108,7 @@ fn validates_oot_longshot_production_pack() {
             sidecar_uuid: None,
             rom_hash: None,
             recomp_game_id: Some("longshot".into()),
-            build_id: Some("longshot-nightly-805-6b928cb4".into()),
+            build_id: None,
             asset_archive_hash: None,
             platform_id: Some("provisional:oot-switch2".into()),
             region: None,

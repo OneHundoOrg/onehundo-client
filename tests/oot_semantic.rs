@@ -1,6 +1,6 @@
-//! `nintendo.oot.longshot.pc` 0.4.0 speaks Plane B with no Longshot code in the daemon: any
+//! `nintendo.oot.longshot.pc` 0.4.1 speaks Plane B with no Longshot code in the daemon: any
 //! runtime or bridge using `onehundo.h` as `longshot_pc` unlocks through the pack's
-//! `UNLOCK_REQUEST` rules. As shipped (signed with `onehundo-official-2026-12`) those unlocks are
+//! `UNLOCK_REQUEST` rules. As shipped (signed with `onehundo-pack-2026-12b`) those unlocks are
 //! TRUSTED; an unsigned copy makes them SELF_REPORTED (ADR-003), and SPECTATOR never records progress.
 
 mod common;
@@ -161,7 +161,7 @@ fn journal(engine: &DaemonEngine, key: &str) -> (String, String, String) {
 
 #[test]
 fn the_shipped_pack_is_signed_by_the_official_key_and_unsigned_copies_are_self_reported() {
-    // As shipped: signed with onehundo-official-2026-12, which the bundled keyring trusts.
+    // As shipped: signed with onehundo-pack-2026-12b, which the bundled keyring trusts.
     let dir = common::temp_test_dir("oot_semantic_shipped");
     let engine = engine(&dir, false);
     let sid = "0a0a0a0a-0000-4000-8000-000000000001";
@@ -171,8 +171,8 @@ fn the_shipped_pack_is_signed_by_the_official_key_and_unsigned_copies_are_self_r
     assert_eq!((class.as_str(), verification.as_str()), ("TRUSTED", "VERIFIED"));
     let provenance: Value = serde_json::from_str(&provenance).unwrap();
     assert_eq!(provenance["pack_verification"], "VERIFIED_TRUSTED_KEY");
-    assert_eq!(provenance["pack_key_id"], "onehundo-official-2026-12");
-    assert_eq!(provenance["pack_version"], "0.4.0");
+    assert_eq!(provenance["pack_key_id"], "onehundo-pack-2026-12b");
+    assert_eq!(provenance["pack_version"], "0.4.1");
     let _ = fs::remove_dir_all(&dir);
 
     // The same archive without its signature: SELF_REPORTED, though longshot_pc is declared.
