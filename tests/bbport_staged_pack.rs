@@ -1,5 +1,5 @@
 //! bbport 0.8.0, staged unsigned in `packs-staging/` until the owner signs it with
-//! `onehundo-official-2026-12`: the six real *The Old Hunters* trophies replace the twelve
+//! `onehundo-pack-2026-12b` (ADR-004 rotation 2026-12-15): the six real *The Old Hunters* trophies replace the twelve
 //! placeholder rows, and builds that still send the retired `d01`..`d06` ids land on them through
 //! `UNLOCK_REQUEST` rules with a `key`.
 
