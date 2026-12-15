@@ -5,7 +5,13 @@
       "key_id": "onehundo-official-2026-12",
       "public_key": "288fd3d65ddc9b330039bd6cfe4df34f06aa742896f328a4b19d072738410e2a",
       "publisher": "OneHundo",
-      "note": "Official pack publisher key (ADR-004). Active, not before 2026-11-30T00:00:00Z. Packs only: never signs app releases. SHA-256 fingerprint 3c072274734a29a43fae04b09ef32bee1d40b85c64ff73cd65789f6161142cff."
+      "note": "Official pack publisher key (ADR-004). Retired 2026-12-15 without compromise (private seed lost, not known exposed): kept to verify packs signed 2026-11-30 to 2026-12-15 (bbport 0.7.2, OoT 0.4.0); never signs again. SHA-256 fingerprint 3c072274734a29a43fae04b09ef32bee1d40b85c64ff73cd65789f6161142cff."
+    },
+    {
+      "key_id": "onehundo-pack-2026-12b",
+      "public_key": "82787c84951f5fd09528aaac75c3dec0daff1525ee2d503633cfd99473491f4f",
+      "publisher": "OneHundo",
+      "note": "Official pack publisher key (ADR-004), replaces onehundo-official-2026-12. Active, not before 2026-12-15T00:00:00Z. Packs only: never signs app releases. SHA-256 fingerprint e3a1e46a9591d7876dcd9e5149b272e419f472833b361bf542e35913fe268029."
     }
   ]
 }

@@ -323,7 +323,7 @@ fn registry_reads_keyring_from_config_dir_and_reports_bad_keyring() {
     fs::write(config_dir.join("trusted-keys.json"), serde_json::to_vec(&keyring).unwrap()).unwrap();
 
     let mut reg = PackRegistry::for_config(&config_dir, None);
-    assert_eq!(reg.keyring().len(), 2, "the config key overlays the bundled official key");
+    assert_eq!(reg.keyring().len(), 3, "the config key overlays the two bundled pack keys");
     assert_eq!(reg.discover_in_dir(&packs_dir), 1);
     assert!(reg.load_errors().is_empty(), "{:?}", reg.load_errors());
     let summaries = reg.summaries();

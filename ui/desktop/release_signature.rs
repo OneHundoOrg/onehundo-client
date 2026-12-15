@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn release_keys_and_pack_keys_are_never_the_same() {
         let packs = TrustedKeyring::bundled();
-        assert_eq!(packs.len(), 1);
+        assert_eq!(packs.len(), 2); // retired onehundo-official-2026-12 + onehundo-pack-2026-12b (ADR-004)
         let releases = bundled_release_keys();
         let [release] = releases.keys() else { panic!("one release key") };
         assert_eq!(release.key_id, "onehundo-release-2026-12");
