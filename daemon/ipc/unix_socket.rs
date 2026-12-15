@@ -218,14 +218,24 @@ fn handle_ipc_client(
                         trust,
                     );
                     active_session_id = Some(info.session_id.clone());
-                    let ack_json = serde_json::json!({
+                    let matched_pack_id = matched.map(|m| m.pack_id);
+                    let mut ack = serde_json::json!({
                         "daemon_version": crate::core::types::PROTOCOL_VERSION,
                         "session_id": info.session_id,
-                        "matched_pack_id": matched.map(|m| m.pack_id),
+                        "matched_pack_id": matched_pack_id,
                         "progression_mode": info.progression_mode.as_str(),
                         "trust_tier": info.active_trust_tier.as_str(),
-                    })
-                    .to_string();
+                    });
+                    // Protocol ADR-007: tell a Plane A bridge which ranges its pack watches.
+                    if plane == IngestionPlane::MemoryArena {
+                        if let Some(pid) = matched_pack_id.as_deref() {
+                            let ranges = engine.plane_a_requested_regions(&info.session_id, pid);
+                            if !ranges.is_empty() {
+                                ack["memory_regions"] = serde_json::json!(ranges);
+                            }
+                        }
+                    }
+                    let ack_json = ack.to_string();
                     let _ = write_wire_frame(&mut stream, MSG_HELLO_ACK, 0, ack_json.as_bytes());
                 }
             }

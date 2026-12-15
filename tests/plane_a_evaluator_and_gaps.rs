@@ -1,7 +1,7 @@
 mod common;
 
 use onehundo_client::core::config::DaemonConfig;
-use onehundo_client::core::engine::DaemonEngine;
+use onehundo_client::core::engine::{DaemonEngine, RequestedRegion};
 use onehundo_client::core::types::{
     FairPlayViolation, IngestionPlane, LifecycleSignal, ProgressionMode, TrustTier,
 };
@@ -32,6 +32,10 @@ fn shm_abi_layout_matches_c_header() {
 }
 
 fn build_memory_test_pack_bytes() -> Vec<u8> {
+    build_memory_test_pack_bytes_for("deadbeef01")
+}
+
+fn build_memory_test_pack_bytes_for(rom_hash: &str) -> Vec<u8> {
     let manifest = serde_json::json!({
         "manifest_version": "0.1.0",
         "pack_id": "pack.emu.sample",
@@ -39,7 +43,7 @@ fn build_memory_test_pack_bytes() -> Vec<u8> {
         "canonical_game_id": "shared.emu.sample",
         "title": "Sample Emulator Pack",
         "matchers": [
-            { "matcher_type": "rom_hash", "algorithm": "sha256", "value": "deadbeef01" }
+            { "matcher_type": "rom_hash", "algorithm": "sha256", "value": rom_hash }
         ],
         "profiles": {
             "memory": {
@@ -261,6 +265,18 @@ fn plane_a_session_resolved_by_rom_hash_alone() {
     let matched = matched.expect("rom_hash alone matches the pack");
     assert_eq!(matched.pack_id, "pack.emu.sample");
     assert_eq!(info.canonical_game_id, "shared.emu.sample");
+    // The bridge is asked for exactly the pack's region, at payload offset 0.
+    let ranges = engine.plane_a_requested_regions(sid, &matched.pack_id);
+    assert_eq!(
+        ranges,
+        vec![RequestedRegion {
+            region_id: 0,
+            guest_base_address: "0x7E0000".into(),
+            size_bytes: 4096,
+            offset_in_payload: 0,
+        }]
+    );
+    assert!(engine.plane_a_requested_regions(sid, "no.such.pack").is_empty());
     engine.register_plane_a_region(sid, 0, 0);
     let mut ram = vec![0u8; 256];
     let f1 = engine
@@ -404,5 +420,100 @@ fn live_c99_plane_a_emulator_harness_over_posix_shm_and_unix_socket() {
     shutdown.store(true, Ordering::Relaxed);
     let _ = ipc_handle.join();
     let _ = http_handle.join();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Protocol ADR-007 end to end: the C bridge harness sends only a ROM hash, reads the ranges from
+/// HELLO_ACK, publishes just those, and the pack's rule unlocks. A hash with no pack publishes
+/// nothing and records nothing.
+#[test]
+fn live_c99_runtime_bridge_by_rom_hash_and_requested_ranges() {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let dir = common::temp_test_dir("plane_a_bridge_e2e");
+    let pack_path = dir.join("shared_emu.onehundo");
+    fs::write(&pack_path, build_memory_test_pack_bytes_for(hash)).unwrap();
+    let sock_path = dir.join("onehundo_bridge.sock");
+    let bin_path = dir.join("plane_a_bridge_harness");
+
+    let client_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let proto_root = common::protocol_root();
+    let compile = Command::new("gcc")
+        .args([
+            "-std=c99",
+            "-pedantic",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            proto_root.join("include").to_str().unwrap(),
+            "-I",
+            proto_root.join("reference/c").to_str().unwrap(),
+            client_root
+                .join("integrations/static-recompilations/plane_a_bridge_harness.c")
+                .to_str()
+                .unwrap(),
+            proto_root.join("reference/c/transport_posix.c").to_str().unwrap(),
+            "-lrt",
+            "-o",
+            bin_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("invoke gcc");
+    assert!(
+        compile.status.success(),
+        "gcc failed: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        shm_poll_interval_ms: 1,
+        ..Default::default()
+    };
+    let engine = DaemonEngine::initialize(cfg).expect("init daemon");
+    engine.load_pack_path(&pack_path).expect("load pack");
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let ipc_handle =
+        start_unix_ipc_server(Arc::clone(&engine), &sock_path, Arc::clone(&shutdown))
+            .expect("start unix ipc");
+
+    let run = Command::new(&bin_path)
+        .args([sock_path.to_str().unwrap(), hash])
+        .output()
+        .expect("run plane_a_bridge_harness");
+    let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+    assert!(run.status.success(), "harness: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(stdout.contains("bridge ranges=1 published=6"), "stdout: {stdout}");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut unlocked = false;
+    while Instant::now() < deadline && !unlocked {
+        {
+            let db = engine.db.lock().unwrap();
+            unlocked = list_trophies(&db, Some("shared.emu.sample"))
+                .unwrap()
+                .iter()
+                .any(|t| t.canonical_achievement_id == "ach_emu_stage1");
+        }
+        if !unlocked {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert!(unlocked, "ach_emu_stage1 not unlocked through the bridge's ranges");
+
+    // No pack for this hash: no ranges, nothing published.
+    let other = Command::new(&bin_path)
+        .args([sock_path.to_str().unwrap(), "fedcba9876543210"])
+        .output()
+        .expect("run plane_a_bridge_harness (unknown hash)");
+    let other_out = String::from_utf8_lossy(&other.stdout).to_string();
+    assert!(other.status.success());
+    assert!(other_out.contains("bridge ranges=0 published=0"), "stdout: {other_out}");
+
+    shutdown.store(true, Ordering::Relaxed);
+    let _ = ipc_handle.join();
     let _ = fs::remove_dir_all(&dir);
 }
