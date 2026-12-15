@@ -222,6 +222,71 @@ fn plane_a_rules_save_rewind_trust_downgrade_and_frame_gaps() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Protocol ADR-007: a shared-runtime bridge's HELLO names no game, only the ROM hash. The pack is
+/// resolved by `rom_hash` alone, the session takes the pack's game ID, and its rules evaluate. An
+/// unknown hash matches no pack and records nothing.
+#[test]
+fn plane_a_session_resolved_by_rom_hash_alone() {
+    let dir = common::temp_test_dir("plane_a_rom_hash");
+    let pack_path = dir.join("shared_emu.onehundo");
+    fs::write(&pack_path, build_memory_test_pack_bytes()).unwrap();
+    let cfg = DaemonConfig {
+        config_dir: dir.join("cfg"),
+        data_dir: dir.join("data"),
+        packs_dirs: vec![],
+        notifications_enabled: false,
+        ..Default::default()
+    };
+    let engine = DaemonEngine::initialize(cfg).expect("init");
+    engine.load_pack_path(&pack_path).expect("load memory pack");
+
+    let bridge_hello = |sid: &str, rom_hash: &str| {
+        engine.start_session(
+            sid.to_string(),
+            "n64modernruntime".into(),
+            String::new(),
+            MatchQuery {
+                canonical_game_id: Some(String::new()),
+                rom_hash: Some(rom_hash.into()),
+                ..Default::default()
+            },
+            IngestionPlane::MemoryArena,
+            ProgressionMode::Standard,
+            TrustTier::Local,
+        )
+    };
+
+    let sid = "22222222-2222-4222-8222-222222222222";
+    let (info, matched) = bridge_hello(sid, "DEADBEEF01");
+    let matched = matched.expect("rom_hash alone matches the pack");
+    assert_eq!(matched.pack_id, "pack.emu.sample");
+    assert_eq!(info.canonical_game_id, "shared.emu.sample");
+    engine.register_plane_a_region(sid, 0, 0);
+    let mut ram = vec![0u8; 256];
+    let f1 = engine
+        .handle_plane_a_frame(sid, 1, LifecycleSignal::NormalFrame, 0, &ram)
+        .unwrap();
+    assert!(f1.unlocked_achievements.is_empty());
+    ram[0x20] = 1;
+    let f2 = engine
+        .handle_plane_a_frame(sid, 2, LifecycleSignal::NormalFrame, 0, &ram)
+        .unwrap();
+    assert!(f2.unlocked_achievements.contains(&"ach_emu_stage1".to_string()));
+    {
+        let db = engine.db.lock().unwrap();
+        let trophies = list_trophies(&db, Some("shared.emu.sample")).unwrap();
+        assert!(trophies
+            .iter()
+            .any(|t| t.canonical_achievement_id == "ach_emu_stage1"));
+    }
+
+    let other = "33333333-3333-4333-8333-333333333333";
+    let (info, matched) = bridge_hello(other, "0123456789abcdef");
+    assert!(matched.is_none(), "an unknown ROM hash matches no pack");
+    assert_eq!(info.canonical_game_id, "");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn live_c99_plane_a_emulator_harness_over_posix_shm_and_unix_socket() {
     let dir = common::temp_test_dir("plane_a_c_e2e");
