@@ -1,6 +1,5 @@
-//! bbport 0.8.0, staged unsigned in `packs-staging/` until the owner signs it with
-//! `onehundo-pack-2026-12b` (ADR-004 rotation 2026-12-15): the six real *The Old Hunters* trophies replace the twelve
-//! placeholder rows, and builds that still send the retired `d01`..`d06` ids land on them through
+//! bbport 0.8.0, bundled signed with `onehundo-pack-2026-12b` (ADR-004 rotation 2026-12-15): the
+//! six real *The Old Hunters* trophies replace the twelve placeholder rows, and builds that still send the retired `d01`..`d06` ids land on them through
 //! `UNLOCK_REQUEST` rules with a `key`.
 
 mod common;
@@ -11,12 +10,13 @@ use onehundo_client::core::types::{IngestionPlane, ProgressionMode, TrustTier};
 use onehundo_client::evaluation::semantic_events::SemanticEventPayload;
 use onehundo_client::packs::manifest::load_pack_from_zip_bytes;
 use onehundo_client::packs::matcher::MatchQuery;
+use onehundo_client::packs::signature::PackVerificationStatus;
 use onehundo_client::storage::state::list_trophies;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const STAGED: &str = "packs-staging/sony.bloodborne.bbport-0.8.0.onehundo";
+const STAGED: &str = "packs/sony.bloodborne.bbport.onehundo";
 const PRODUCER: &str = "bbport_pc_x64";
 const GAME: &str = "sony.bloodborne";
 
@@ -25,9 +25,9 @@ fn staged() -> PathBuf {
 }
 
 #[test]
-fn staged_bbport_has_the_real_old_hunters_trophies_and_no_placeholders() {
-    let bytes = fs::read(staged()).expect("read staged bbport 0.8.0");
-    let loaded = load_pack_from_zip_bytes(&bytes, STAGED).expect("staged bbport 0.8.0 must validate");
+fn bundled_bbport_has_the_real_old_hunters_trophies_and_no_placeholders() {
+    let bytes = fs::read(staged()).expect("read bundled bbport 0.8.0");
+    let loaded = load_pack_from_zip_bytes(&bytes, STAGED).expect("bundled bbport 0.8.0 must validate");
     assert_eq!(loaded.manifest.pack_id, "sony.bloodborne.bbport.pc");
     assert_eq!(loaded.manifest.pack_version.as_deref(), Some("0.8.0"));
     let achs = &loaded.manifest.achievements;
@@ -51,10 +51,9 @@ fn staged_bbport_has_the_real_old_hunters_trophies_and_no_placeholders() {
     }
     let titles: BTreeSet<&str> = achs.iter().map(|a| a.title.as_str()).collect();
     assert_eq!(titles.len(), achs.len(), "titles are unique");
-    // Unsigned until the owner signs it: it must never sit in packs/, where the bundled signed
-    // 0.7.2 is the copy installs receive (an unsigned bundled pack never replaces a signed one).
-    assert!(!bytes.windows(br#""signature""#.len()).any(|w| w == br#""signature""#));
-    assert!(!Path::new(env!("CARGO_MANIFEST_DIR")).join("packs/sony.bloodborne.bbport-0.8.0.onehundo").exists());
+    // Signed with the current pack key, so it replaces the signed 0.7.2 on installs (bundled.rs).
+    assert_eq!(loaded.verification.status, PackVerificationStatus::VerifiedTrustedKey);
+    assert_eq!(loaded.verification.key_id.as_deref(), Some("onehundo-pack-2026-12b"));
 }
 
 fn event(sid: &str, seq: i64, key: &str) -> SemanticEventPayload {
@@ -103,7 +102,7 @@ fn retired_d_ids_unlock_their_old_hunters_trophy() {
         ProgressionMode::Standard,
         TrustTier::Local,
     );
-    assert!(matched.is_some(), "bbport must match the staged pack");
+    assert!(matched.is_some(), "bbport must match the bundled pack");
     for (seq, key) in [(1, "d03"), (2, "a35"), (3, "d06"), (4, "d99")] {
         engine.handle_plane_b_event(None, &event(sid, seq, key), "{}").expect("plane B event commits");
     }

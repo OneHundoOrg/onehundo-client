@@ -173,14 +173,14 @@ mod tests {
     }
 
     fn trusted() -> (String, PackVerificationStatus) {
-        ("0.7.2".to_string(), PackVerificationStatus::VerifiedTrustedKey)
+        ("0.8.0".to_string(), PackVerificationStatus::VerifiedTrustedKey)
     }
 
     #[test]
     fn the_bundled_signed_pack_beats_an_older_unsigned_one_in_the_data_folder() {
         let dirs = Dirs::new();
         // As old, as new under no signature, and not a version at all.
-        for version in ["0.7.0", "0.7.2", "junk"] {
+        for version in ["0.7.2", "0.8.0", "junk"] {
             let old = unsigned(version);
             fs::write(dirs.data().join(FILE), &old).unwrap();
             assert_eq!(dirs.resolved(), [trusted(), trusted()], "{version}");
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_newer_pack_of_the_players_own_is_not_clobbered() {
-        for (file, version) in [(FILE, "0.8.0"), ("mine.onehundo", "0.7.10"), (FILE, "0.8.0-beta.1")] {
+        for (file, version) in [(FILE, "0.9.0"), ("mine.onehundo", "0.8.10"), (FILE, "0.9.0-beta.1")] {
             let dirs = Dirs::new();
             let mine = unsigned(version);
             fs::write(dirs.data().join(file), &mine).unwrap();
