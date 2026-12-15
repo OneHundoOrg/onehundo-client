@@ -47,7 +47,9 @@ fn validates_bloodborne_bbport_production_pack() {
         .expect("sony.bloodborne.bbport.onehundo must validate");
     assert_eq!(loaded.manifest.pack_id, "sony.bloodborne.bbport.pc");
     assert_eq!(loaded.manifest.canonical_game_id, "sony.bloodborne");
-    assert_eq!(loaded.manifest.achievements.len(), 46);
+    // 0.8.0: a01..a34 base game + a35..a40 The Old Hunters (decision 0070; was 46 with placeholders).
+    assert_eq!(loaded.manifest.pack_version.as_deref(), Some("0.8.0"));
+    assert_eq!(loaded.manifest.achievements.len(), 40);
     assert!(loaded.semantic_rules.len() >= 4);
 
     let mut reg = PackRegistry::new();

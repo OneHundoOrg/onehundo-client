@@ -85,18 +85,18 @@ fn installs_only_trusted_matching_archives_reloads_and_never_refetches_refused_o
     let base = mock_platform(Arc::clone(&routes), Arc::clone(&hits));
 
     let longshot = shipped("nintendo.oot.longshot.pc.onehundo");
-    let forks = shipped("nintendo.oot.forks.onehundo");
+    let unsigned = shipped("nintendo.majoras_mask.recomp.onehundo");
     let bbport = shipped("sony.bloodborne.bbport.onehundo");
     {
         let mut r = routes.lock().unwrap();
         r.insert("/packs/longshot.onehundo".into(), longshot.clone());
-        r.insert("/packs/forks.onehundo".into(), forks.clone());
+        r.insert("/packs/unsigned.onehundo".into(), unsigned.clone());
         r.insert("/packs/bbport.onehundo".into(), bbport.clone());
         let index = json!({ "packs": [
             entry(&base, "nintendo.oot.longshot.pc", "0.4.1", "/packs/longshot.onehundo", &longshot),
             // Unsigned: refused under the trusted-only rule.
-            entry(&base, "nintendo.oot.forks", "0.3.0", "/packs/forks.onehundo", &forks),
-            // The archive is bbport 0.7.2, not the 9.9.9 the index names.
+            entry(&base, "nintendo.mm.recomp", "0.2.0", "/packs/unsigned.onehundo", &unsigned),
+            // The archive is bbport 0.8.0, not the 9.9.9 the index names.
             entry(&base, "sony.bloodborne.bbport.pc", "9.9.9", "/packs/bbport.onehundo", &bbport),
             // Another host: refused without a request.
             entry("https://evil.example", "nintendo.sm64.recomp", "1.0.0", "/sm64.onehundo", b"x"),
@@ -110,20 +110,20 @@ fn installs_only_trusted_matching_archives_reloads_and_never_refetches_refused_o
     let summary = eng.update_packs_from_platform().expect("pack update");
     assert_eq!(summary.installed, vec!["nintendo.oot.longshot.pc 0.4.1".to_string()]);
     let refused: HashMap<_, _> = summary.refused.iter().cloned().collect();
-    assert!(refused["nintendo.oot.forks"].contains("not signed with a trusted key"), "{:?}", refused);
+    assert!(refused["nintendo.mm.recomp"].contains("not signed with a trusted key"), "{:?}", refused);
     assert!(refused["sony.bloodborne.bbport.pc"].contains("another pack or version"), "{:?}", refused);
     assert!(refused["nintendo.sm64.recomp"].contains("not allowed"), "{:?}", refused);
 
     // Written to the data dir and live in the running registry, without a restart.
     let data_packs = dir.join("data").join("packs");
     assert_eq!(fs::read(data_packs.join("nintendo.oot.longshot.pc.onehundo")).unwrap(), longshot);
-    assert!(!data_packs.join("nintendo.oot.forks.onehundo").exists());
+    assert!(!data_packs.join("nintendo.mm.recomp.onehundo").exists());
     assert!(!data_packs.join("sony.bloodborne.bbport.pc.onehundo").exists());
     {
         let packs = eng.packs.lock().unwrap();
         let held = packs.get("nintendo.oot.longshot.pc").expect("reloaded");
         assert_eq!(held.verification.status, PackVerificationStatus::VerifiedTrustedKey);
-        assert!(packs.get("nintendo.oot.forks").is_none());
+        assert!(packs.get("nintendo.mm.recomp").is_none());
     }
 
     // Again: the index is read, but nothing held or refused is fetched a second time.
@@ -131,7 +131,7 @@ fn installs_only_trusted_matching_archives_reloads_and_never_refetches_refused_o
     assert!(again.installed.is_empty() && again.refused.is_empty(), "{:?}", again);
     let h = hits.lock().unwrap();
     assert_eq!(h["/v1/packs/index"], 2);
-    for path in ["/packs/longshot.onehundo", "/packs/forks.onehundo", "/packs/bbport.onehundo"] {
+    for path in ["/packs/longshot.onehundo", "/packs/unsigned.onehundo", "/packs/bbport.onehundo"] {
         assert_eq!(h[path], 1, "{}", path);
     }
     drop(h);
