@@ -1194,7 +1194,7 @@ mod tests {
             ProcessInfo {
                 pid: 1005,
                 comm: "MainThread".to_string(),
-                exe_name: Some("Longshot-x86_64.AppImage".to_string()),
+                exe_name: Some("longshot".to_string()), // the released nightly's bin/longshot (pack 0.4.1)
                 ..Default::default()
             },
         ];
