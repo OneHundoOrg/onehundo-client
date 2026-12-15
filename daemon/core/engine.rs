@@ -702,6 +702,65 @@ impl DaemonEngine {
         }
     }
 
+    /// Protocol ADR-007: the guest ranges a Plane A bridge publishes for `pack_id`'s enabled memory
+    /// profile, laid out back to back in manifest order (`region_id` = index, as the RetroArch path
+    /// does). Registers those offsets for the session and returns them for `HELLO_ACK`. Empty (and
+    /// nothing registered) without a memory profile, or when the regions don't fit one slot: more
+    /// than `MAX_REQUESTED_REGIONS`, or a total over `RING_SLOT_CAPACITY`.
+    pub fn plane_a_requested_regions(&self, session_id: &str, pack_id: &str) -> Vec<RequestedRegion> {
+        let regions = {
+            let reg = self.packs.lock().unwrap();
+            match reg
+                .get(pack_id)
+                .and_then(|p| p.manifest.profiles.memory.as_ref())
+                .filter(|m| m.enabled)
+            {
+                Some(mem) => mem.regions.clone(),
+                None => return Vec::new(),
+            }
+        };
+        if regions.len() > MAX_REQUESTED_REGIONS {
+            crate::log_line!(
+                "[onehundod] {}: {} memory regions, more than a bridge can be asked for ({})",
+                pack_id,
+                regions.len(),
+                MAX_REQUESTED_REGIONS
+            );
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(regions.len());
+        let mut offset: u64 = 0;
+        for (idx, region) in regions.iter().enumerate() {
+            let base = match parse_hex_or_dec_u64(&region.guest_base_address) {
+                Ok(b) => b,
+                Err(e) => {
+                    crate::log_line!("[onehundod] {}: region {}: {}", pack_id, idx, e);
+                    return Vec::new();
+                }
+            };
+            out.push(RequestedRegion {
+                region_id: idx as u32,
+                guest_base_address: format!("0x{base:X}"),
+                size_bytes: region.size_bytes,
+                offset_in_payload: offset,
+            });
+            offset = offset.saturating_add(region.size_bytes);
+        }
+        if offset > crate::ipc::shm_arena::RING_SLOT_CAPACITY as u64 {
+            crate::log_line!(
+                "[onehundod] {}: memory regions total {} bytes, more than one snapshot slot ({})",
+                pack_id,
+                offset,
+                crate::ipc::shm_arena::RING_SLOT_CAPACITY
+            );
+            return Vec::new();
+        }
+        for r in &out {
+            self.register_plane_a_region(session_id, r.region_id, r.offset_in_payload as usize);
+        }
+        out
+    }
+
     pub fn handle_plane_a_frame(
         &self,
         session_id: &str,
@@ -2542,6 +2601,18 @@ pub fn resolve_pack_watch_dirs_with_home(
 
 pub fn resolve_pack_watch_dirs(packs: &PackRegistry) -> Vec<WatchedObservationDir> {
     resolve_pack_watch_dirs_with_home(packs, None)
+}
+
+/// At most this many ranges are listed in `HELLO_ACK` (the reference SDK keeps 32; protocol ADR-007).
+pub const MAX_REQUESTED_REGIONS: usize = 32;
+
+/// A guest memory range a Plane A bridge is asked to publish (protocol ADR-007, `HELLO_ACK`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RequestedRegion {
+    pub region_id: u32,
+    pub guest_base_address: String,
+    pub size_bytes: u64,
+    pub offset_in_payload: u64,
 }
 
 fn parse_hex_or_dec_u64(raw: &str) -> Result<u64, String> {
