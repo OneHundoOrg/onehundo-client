@@ -234,10 +234,6 @@ impl DesktopBackend {
         }
     }
 
-    pub fn send_test_notification(&self) -> Result<String, String> {
-        self.test_notification_job()()
-    }
-
     pub fn set_notification_settings(&self, settings: NotificationSettings) -> Result<(), String> {
         match &self.kind {
             BackendKind::Embedded { engine, .. } => engine.set_notification_settings(settings),

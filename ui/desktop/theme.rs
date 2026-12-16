@@ -11,13 +11,10 @@ pub const LINE_STRONG: Color32 = Color32::from_rgb(0x6E, 0x6F, 0x72);
 pub const INK: Color32 = Color32::from_rgb(0xED, 0xEB, 0xE6);
 pub const INK_2: Color32 = Color32::from_rgb(0xA9, 0xA7, 0xA1);
 pub const INK_3: Color32 = Color32::from_rgb(0x8A, 0x88, 0x83);
-pub const GILT: Color32 = Color32::from_rgb(0xE3, 0xC4, 0x6A);
 pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x5E);
 pub const WARNING: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x3D);
-pub const TEAL: Color32 = Color32::from_rgb(0x3F, 0xA9, 0xA4);
 
 pub const APP_ICON_PNG: &[u8] = include_bytes!("assets/onehundo_256.png");
-pub const TRAY_ICON_PNG: &[u8] = include_bytes!("assets/tray_idle.png");
 pub const TRAY_ICON_IDLE_PNG: &[u8] = include_bytes!("assets/tray_idle.png");
 pub const TRAY_ICON_TRACKING_PNG: &[u8] = include_bytes!("assets/tray_tracking.png");
 pub const TRAY_ICON_PAUSED_PNG: &[u8] = include_bytes!("assets/tray_paused.png");

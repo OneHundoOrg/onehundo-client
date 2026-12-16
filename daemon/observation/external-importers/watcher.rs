@@ -6,7 +6,7 @@ use super::declarative_save::safe_contained_path;
 use crate::core::config::WatchedObservationDir;
 use crate::packs::matcher::glob_matches;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -149,10 +149,6 @@ fn read_file_stamp(path: &Path) -> Option<FileStamp> {
 impl DirectoryWatcherState {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn seen_paths_snapshot(&self) -> HashSet<PathBuf> {
-        self.seen.keys().cloned().collect()
     }
 
     /// Return `(path, canonical_game_id)` pairs for newly added or modified observation files immediately.
