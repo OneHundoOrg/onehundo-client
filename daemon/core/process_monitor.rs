@@ -749,12 +749,6 @@ pub fn discover_process_observation_dirs_with_globs(
     Vec::new()
 }
 
-pub fn discover_process_observation_dirs(
-    matches: &[DetectedProcessMatch],
-) -> Vec<WatchedObservationDir> {
-    discover_process_observation_dirs_with_globs(matches, &[])
-}
-
 fn contains_token_ci(haystack: &str, token: &str) -> bool {
     let h_lower = haystack.to_ascii_lowercase();
     let t_lower = token.to_ascii_lowercase();

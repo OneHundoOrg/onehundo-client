@@ -373,13 +373,6 @@ pub fn now_unix_secs() -> i64 {
         .as_secs() as i64
 }
 
-pub fn now_unix_nanos() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
-}
-
 /// Format unix epoch seconds as RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`)
 /// using Howard Hinnant's civil-from-days algorithm (zero external dependencies).
 pub fn format_rfc3339_secs(unix_secs: i64) -> String {

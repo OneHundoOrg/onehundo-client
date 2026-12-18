@@ -2599,10 +2599,6 @@ pub fn resolve_pack_watch_dirs_with_home(
         .collect()
 }
 
-pub fn resolve_pack_watch_dirs(packs: &PackRegistry) -> Vec<WatchedObservationDir> {
-    resolve_pack_watch_dirs_with_home(packs, None)
-}
-
 /// At most this many ranges are listed in `HELLO_ACK` (the reference SDK keeps 32; protocol ADR-007).
 pub const MAX_REQUESTED_REGIONS: usize = 32;
 
