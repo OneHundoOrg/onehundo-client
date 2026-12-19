@@ -855,7 +855,11 @@ mod tests {
         let cfg = DaemonConfig {
             config_dir: dir.join("cfg"),
             data_dir: dir.join("data"),
-            packs_dirs: vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("packs")],
+            // Banjo's starter is unbundled (`packs-drafts/`) but still the fixture these tests use.
+            packs_dirs: vec![
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("packs"),
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("packs-drafts"),
+            ],
             notifications_enabled: false,
             platform_url: None,
             watch_home_override: Some(dir.join("home")),
@@ -898,6 +902,16 @@ mod tests {
     }
 
     fn seed_unlock(engine: &DaemonEngine, achievement: &str, at: &str, trust: TrustClassification) {
+        seed_unlock_in(engine, achievement, at, ProgressionMode::Standard, trust);
+    }
+
+    fn seed_unlock_in(
+        engine: &DaemonEngine,
+        achievement: &str,
+        at: &str,
+        mode: ProgressionMode,
+        trust: TrustClassification,
+    ) {
         let mut db = engine.db.lock().unwrap();
         let tx = db.transaction().unwrap();
         record_trophy_unlock_tx(
@@ -906,7 +920,7 @@ mod tests {
             achievement,
             "sess-http-test",
             at,
-            ProgressionMode::Standard,
+            mode,
             TrustTier::Local,
             EvidenceClass::DirectIntegrationEvent,
             VerificationState::Unverified,
@@ -939,6 +953,35 @@ mod tests {
             r#"{"launcher":"decomp-buddy","recomp_game_id":"no_such_recomp"}"#,
         );
         assert_eq!(status, 400, "body={}", body);
+    }
+
+    #[test]
+    fn launcher_achievements_never_show_spectator_rows() {
+        let srv = start_test_server("achievements-spectator");
+        // A SPECTATOR row, even one a daemon classified TRUSTED, is neither unlocked nor trusted here.
+        seed_unlock_in(
+            &srv.engine,
+            "ach_gruntilda",
+            "2026-12-01T09:00:00Z",
+            ProgressionMode::Spectator,
+            TrustClassification::Trusted,
+        );
+        let (status, body) = http(
+            srv.addr,
+            "GET",
+            "/v1/launchers/achievements?recomp_game_id=banjorecomp",
+            "",
+        );
+        assert_eq!(status, 200, "body={}", body);
+        assert_eq!(body["unlocked_count"], 0);
+        let list = body["achievements"].as_array().expect("achievements");
+        let grunty = list
+            .iter()
+            .find(|a| a["canonical_achievement_id"] == "ach_gruntilda")
+            .expect("achievement present");
+        assert_eq!(grunty["unlocked"], false);
+        assert_eq!(grunty["trust_classification"], serde_json::Value::Null);
+        assert_eq!(grunty["trusted_unlocked_at"], serde_json::Value::Null);
     }
 
     #[test]
