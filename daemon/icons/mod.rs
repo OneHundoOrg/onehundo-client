@@ -258,6 +258,9 @@ pub fn cache_icon_bytes(
     Ok(target)
 }
 
+/// Downloads and caches one icon. This makes an outbound request: a caller in the daemon must
+/// first check `DaemonEngine::cloud_base_url` (or `config.offline_mode`), since `--offline`
+/// promises no outbound request of any kind.
 pub fn cache_icon_from_url(
     cache_dir: &Path,
     platform: IconPlatform,

@@ -611,11 +611,7 @@ impl DaemonEngine {
             let mut sessions = self.sessions.lock().unwrap();
             if let Some(s) = sessions.get_mut(sid) {
                 s.last_sequence_number = s.last_sequence_number.max(ev.sequence_number as u64);
-                let mode = ev
-                    .progression_mode
-                    .as_deref()
-                    .and_then(ProgressionMode::from_str_strict)
-                    .unwrap_or(s.progression_mode);
+                let mode = event_mode(ev.progression_mode.as_deref(), s.progression_mode);
                 let req_trust = ev
                     .trust_tier
                     .as_deref()
@@ -624,11 +620,7 @@ impl DaemonEngine {
                 let eff_trust = req_trust.min(s.active_trust_tier);
                 (s.matched_pack_id.clone(), mode, eff_trust, s.is_fair_play_clean())
             } else {
-                let mode = ev
-                    .progression_mode
-                    .as_deref()
-                    .and_then(ProgressionMode::from_str_strict)
-                    .unwrap_or(fallback_mode);
+                let mode = event_mode(ev.progression_mode.as_deref(), fallback_mode);
                 let trust = ev
                     .trust_tier
                     .as_deref()
@@ -2620,6 +2612,18 @@ fn parse_hex_or_dec_u64(raw: &str) -> Result<u64, String> {
         t.parse::<u64>()
             .map_err(|e| format!("invalid decimal address '{}': {}", raw, e))
     }
+}
+
+
+/// The mode an event is judged in: its own `progression_mode` when it names one, except that a
+/// SPECTATOR session (or daemon) stays SPECTATOR. An event may enter SPECTATOR, never leave it.
+fn event_mode(requested: Option<&str>, session: ProgressionMode) -> ProgressionMode {
+    if session == ProgressionMode::Spectator {
+        return ProgressionMode::Spectator;
+    }
+    requested
+        .and_then(ProgressionMode::from_str_strict)
+        .unwrap_or(session)
 }
 
 #[cfg(test)]

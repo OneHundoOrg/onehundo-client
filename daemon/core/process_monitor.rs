@@ -1153,6 +1153,8 @@ mod tests {
         let mut reg = PackRegistry::new();
         let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
         assert!(reg.discover_in_dir(&packs_dir) > 0);
+        // The unbundled starters (`packs-drafts/`) still exercise these matchers.
+        assert!(reg.discover_in_dir(&packs_dir.with_file_name("packs-drafts")) > 0);
 
         let procs = vec![
             ProcessInfo {
@@ -1238,6 +1240,8 @@ mod tests {
         let mut reg = PackRegistry::new();
         let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
         assert!(reg.discover_in_dir(&packs_dir) > 0);
+        // The unbundled starters (`packs-drafts/`) still exercise these matchers.
+        assert!(reg.discover_in_dir(&packs_dir.with_file_name("packs-drafts")) > 0);
 
         let procs = vec![
             // KDE file manager (`/usr/bin/dolphin`) and generic `pkgkitd` must NEVER match!
@@ -1384,6 +1388,8 @@ mod tests {
         let mut reg = PackRegistry::new();
         let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
         assert!(reg.discover_in_dir(&packs_dir) > 0);
+        // The unbundled starters (`packs-drafts/`) still exercise these matchers.
+        assert!(reg.discover_in_dir(&packs_dir.with_file_name("packs-drafts")) > 0);
 
         let root = sidecar_temp_dir("match");
         let game = root.join("BK-build");
@@ -1531,6 +1537,8 @@ mod tests {
         let mut reg = PackRegistry::new();
         let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
         assert!(reg.discover_in_dir(&packs_dir) > 0);
+        // The unbundled starters (`packs-drafts/`) still exercise these matchers.
+        assert!(reg.discover_in_dir(&packs_dir.with_file_name("packs-drafts")) > 0);
 
         // `pkgkitd` (and other binaries whose names merely contain "gk") must never resolve to
         // an OpenGOAL pack: only the `opengoal` launcher's own `gk` binary may.

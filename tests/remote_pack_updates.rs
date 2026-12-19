@@ -4,6 +4,8 @@ mod common;
 
 use onehundo_client::core::config::DaemonConfig;
 use onehundo_client::core::engine::DaemonEngine;
+use onehundo_client::core::runner::start_daemon_runtime;
+use onehundo_client::evaluation::semantic_events::SemanticEventPayload;
 use onehundo_client::core::types::sha256_hex;
 use onehundo_client::packs::signature::PackVerificationStatus;
 use serde_json::json;
@@ -72,6 +74,7 @@ fn engine(dir: &Path, base: Option<&str>, updates: bool, offline: bool) -> Arc<D
         notifications_enabled: false,
         remote_pack_updates: updates,
         offline_mode: offline,
+        watch_home_override: Some(dir.join("home")),
         ..Default::default()
     })
     .expect("init engine")
@@ -150,5 +153,49 @@ fn makes_no_request_offline_or_for_another_data_dir() {
     let not_default = engine(&dir.join("b"), Some(&base), false, false);
     assert!(not_default.update_packs_from_platform().is_err());
     assert!(hits.lock().unwrap().is_empty(), "no request may be made");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn offline_daemon_with_credentials_and_a_platform_makes_no_request_at_all() {
+    // The whole runtime (sync worker, pack updates, IPC, watchers) with a platform URL, a stored
+    // API key and an unsynced event: `--offline` must still send nothing (AGENTS.md §5 Client).
+    let dir = common::temp_test_dir("offline_runtime");
+    let routes: Routes = Arc::default();
+    let hits: Hits = Arc::default();
+    let base = mock_platform(Arc::clone(&routes), Arc::clone(&hits));
+    let eng = engine(&dir, Some(&base), true, true);
+    eng.set_account_credentials(Some("oh_live_offline_runtime_key".to_string()), None, false)
+        .expect("store key locally");
+    let ev = SemanticEventPayload {
+        event_type: "UNLOCK_REQUEST".into(),
+        canonical_game_id: "test.offline".into(),
+        producer_id: "offline_test".into(),
+        session_id: "20000000-0000-4000-8000-000000000001".into(),
+        sequence_number: 1,
+        idempotency_key: None,
+        timestamp_nanos: None,
+        key: "ach_offline".into(),
+        int_value: Some(1),
+        float_value: None,
+        string_value: None,
+        progression_mode: None,
+        trust_tier: None,
+        evidence_class: None,
+        verification_state: None,
+    };
+    eng.handle_plane_b_event(None, &ev, "{}").expect("journal locally");
+
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runtime = start_daemon_runtime(Arc::clone(&eng), false, Arc::clone(&shutdown), None)
+        .expect("start runtime");
+    assert!(eng.sync_now().is_err());
+    assert!(eng.ensure_device_registered().is_err());
+    assert!(eng.update_packs_from_platform().is_err());
+    assert!(eng.sync_if_pending().expect("no error").is_none());
+    thread::sleep(std::time::Duration::from_millis(1500));
+    runtime.shutdown_and_join();
+
+    assert!(hits.lock().unwrap().is_empty(), "offline sent {:?}", hits.lock().unwrap());
     let _ = fs::remove_dir_all(&dir);
 }

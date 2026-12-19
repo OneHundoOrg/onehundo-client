@@ -29,9 +29,10 @@ fn init_engine_with_repo_packs(prefix: &str) -> (std::path::PathBuf, std::sync::
 }
 
 fn load_repo_registry() -> PackRegistry {
-    let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
+    // Bundled packs plus the unbundled starters in `packs-drafts/`.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut reg = PackRegistry::new();
-    let count = reg.discover_in_dir(&packs_dir);
+    let count = reg.discover_in_dir(&root.join("packs")) + reg.discover_in_dir(&root.join("packs-drafts"));
     assert!(count >= 27, "expected >= 27 packs, got {}", count);
     assert!(
         reg.load_errors().is_empty(),

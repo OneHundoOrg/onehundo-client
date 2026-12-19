@@ -19,9 +19,11 @@ use std::thread;
 
 #[test]
 fn discovers_all_stage1_starter_packs_with_clean_titles_and_multi_matchers() {
-    let packs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("packs");
+    // Bundled packs plus the unbundled starters in `packs-drafts/` (their matchers still count).
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let packs_dir = root.join("packs");
     let mut reg = PackRegistry::new();
-    let count = reg.discover_in_dir(&packs_dir);
+    let count = reg.discover_in_dir(&packs_dir) + reg.discover_in_dir(&root.join("packs-drafts"));
     assert!(
         reg.load_errors().is_empty(),
         "unexpected pack load errors: {:?}",

@@ -132,6 +132,13 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("packs").join(FILE)
     }
 
+    /// A repo archive in `packs/` or, for the unbundled starters (jak2, jak3), `packs-drafts/`.
+    fn repo_pack(file: &str) -> PathBuf {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let bundled = root.join("packs").join(file);
+        if bundled.exists() { bundled } else { root.join("packs-drafts").join(file) }
+    }
+
     fn unsigned(version: &str) -> Vec<u8> {
         unsigned_as(&shipped(), Some(version))
     }
@@ -230,7 +237,7 @@ mod tests {
     fn dirs_with_jaks() -> Dirs {
         let dirs = Dirs::new();
         for file in JAKS {
-            fs::copy(shipped().with_file_name(file), dirs.bundled().join(file)).unwrap();
+            fs::copy(repo_pack(file), dirs.bundled().join(file)).unwrap();
         }
         dirs
     }
@@ -241,7 +248,7 @@ mod tests {
         let mut old = Vec::new();
         for file in JAKS {
             // Number by number: 0.0.10 is newer than 0.0.9 but older than what is shipped.
-            old.push(unsigned_as(&shipped().with_file_name(file), Some("0.0.10")));
+            old.push(unsigned_as(&repo_pack(file), Some("0.0.10")));
             fs::write(dirs.data().join(file), old.last().unwrap()).unwrap();
         }
         for order in [[dirs.bundled(), dirs.data()], [dirs.data(), dirs.bundled()]] {
@@ -256,7 +263,7 @@ mod tests {
         dirs.refresh();
         for (file, old) in JAKS.iter().zip(&old) {
             let now = fs::read(dirs.data().join(file)).unwrap();
-            assert_eq!(now, fs::read(shipped().with_file_name(file)).unwrap(), "{file}");
+            assert_eq!(now, fs::read(repo_pack(file)).unwrap(), "{file}");
             assert_eq!(&fs::read(dirs.data().join(format!("{file}.bak"))).unwrap(), old, "{file}");
         }
     }
