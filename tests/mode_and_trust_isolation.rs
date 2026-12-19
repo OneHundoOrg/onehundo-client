@@ -85,6 +85,15 @@ fn enforces_spectator_non_mutation_encore_preservation_and_trust_downgrade() {
     assert!(out1.updated_stat_int.is_none());
     assert!(out2.newly_unlocked.is_empty());
 
+    // An event naming STANDARD cannot lead a SPECTATOR session out of SPECTATOR.
+    let escape = SemanticEventPayload {
+        sequence_number: 3,
+        progression_mode: Some("STANDARD".into()),
+        ..spec_unlock.clone()
+    };
+    let out3 = engine.handle_plane_b_event(Some(&spec_sid), &escape, "{}").unwrap();
+    assert!(out3.newly_unlocked.is_empty(), "SPECTATOR session left by an event's own mode");
+
     {
         let db = engine.db.lock().unwrap();
         assert!(list_trophies(&db, Some("sony.bloodborne")).unwrap().is_empty());

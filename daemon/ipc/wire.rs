@@ -77,29 +77,54 @@ impl WireHeader {
     }
 }
 
+/// How long a frame, once its first byte has arrived, may take to arrive whole. A socket read
+/// timeout before that first byte is idle time and is returned to the caller; after it, the rest
+/// of the frame is waited for, so a slow writer never loses bytes or desynchronizes the stream.
+pub const FRAME_COMPLETION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// Fills `buf` from `reader`, retrying read timeouts until `deadline`.
+fn fill_started<R: Read>(
+    reader: &mut R,
+    buf: &mut [u8],
+    deadline: std::time::Instant,
+    what: &str,
+) -> Result<(), String> {
+    let mut read = 0usize;
+    while read < buf.len() {
+        match reader.read(&mut buf[read..]) {
+            Ok(0) => return Err(format!("unexpected EOF reading wire {}", what)),
+            Ok(n) => read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if is_timeout(&e) && std::time::Instant::now() < deadline => continue,
+            Err(e) => return Err(format!("wire {} read error: {}", what, e)),
+        }
+    }
+    Ok(())
+}
+
 pub fn read_wire_frame<R: Read>(reader: &mut R) -> Result<Option<(WireHeader, Vec<u8>)>, String> {
     let mut hdr_buf = [0u8; WireHeader::SIZE];
-    let mut read = 0usize;
-    while read < WireHeader::SIZE {
-        match reader.read(&mut hdr_buf[read..]) {
-            Ok(0) => {
-                if read == 0 {
-                    return Ok(None);
-                }
-                return Err("unexpected EOF reading wire header".into());
-            }
-            Ok(n) => read += n,
+    // The first byte: EOF here is a clean close, and a timeout is idle time for the caller.
+    let first = loop {
+        match reader.read(&mut hdr_buf) {
+            Ok(0) => return Ok(None),
+            Ok(n) => break n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("wire header read error: {}", e)),
         }
-    }
+    };
+    let deadline = std::time::Instant::now() + FRAME_COMPLETION_DEADLINE;
+    fill_started(reader, &mut hdr_buf[first..], deadline, "header")?;
     let hdr = WireHeader::from_bytes(&hdr_buf)?;
     let mut payload = vec![0u8; hdr.payload_length as usize];
-    if hdr.payload_length > 0 {
-        reader
-            .read_exact(&mut payload)
-            .map_err(|e| format!("wire payload read error: {}", e))?;
-    }
+    fill_started(reader, &mut payload, deadline, "payload")?;
     Ok(Some((hdr, payload)))
 }
 
@@ -122,4 +147,53 @@ pub fn write_wire_frame<W: Write>(
         .flush()
         .map_err(|e| format!("wire flush error: {}", e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::io::{self, Read};
+
+    /// Hands out the given chunks one read at a time, with a read timeout between each.
+    struct Trickle(VecDeque<Option<Vec<u8>>>);
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(None) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                Some(Some(mut chunk)) => {
+                    let n = chunk.len().min(buf.len());
+                    let rest = chunk.split_off(n);
+                    buf[..n].copy_from_slice(&chunk);
+                    if !rest.is_empty() {
+                        self.0.push_front(Some(rest));
+                    }
+                    Ok(n)
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_split_by_read_timeouts_arrives_whole() {
+        let mut frame = Vec::new();
+        write_wire_frame(&mut frame, 7, 42, br#"{"k":"v"}"#).unwrap();
+        let (a, b) = frame.split_at(5);
+        let (b, c) = b.split_at(WireHeader::SIZE);
+        let mut reader = Trickle(VecDeque::from([
+            None, // idle before the frame: handed back to the caller
+            Some(a.to_vec()),
+            None,
+            Some(b.to_vec()),
+            None,
+            Some(c.to_vec()),
+        ]));
+        assert!(read_wire_frame(&mut reader).is_err(), "idle timeout is returned");
+        let (hdr, payload) = read_wire_frame(&mut reader).unwrap().expect("frame");
+        assert_eq!((hdr.msg_type, hdr.sequence_number), (7, 42));
+        assert_eq!(payload, br#"{"k":"v"}"#);
+        assert!(read_wire_frame(&mut reader).unwrap().is_none(), "clean EOF after it");
+    }
 }

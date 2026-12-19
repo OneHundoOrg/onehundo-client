@@ -145,6 +145,27 @@ impl ShmArenaConsumer {
                     std::io::Error::last_os_error()
                 ));
             }
+            // The producer names the object: one smaller than the layout would SIGBUS the daemon
+            // on the first read past its end, so its real size is checked before mapping.
+            let object_len = {
+                use std::os::unix::io::FromRawFd;
+                let file = std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(fd));
+                file.metadata().map(|m| m.len())
+            };
+            match object_len {
+                Ok(len) if len >= size as u64 => {}
+                Ok(len) => {
+                    posix_ffi::close(fd);
+                    return Err(format!(
+                        "SHM object '{}' is {} bytes, smaller than the {}-byte arena",
+                        shm_name, len, size
+                    ));
+                }
+                Err(e) => {
+                    posix_ffi::close(fd);
+                    return Err(format!("fstat('{}') failed: {}", shm_name, e));
+                }
+            }
             let mapped = posix_ffi::mmap(
                 ptr::null_mut(),
                 size,
@@ -329,5 +350,22 @@ impl Drop for ShmArenaConsumer {
                 self.fd = -1;
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::ShmArenaConsumer;
+
+    #[test]
+    fn an_object_smaller_than_the_arena_is_refused_not_mapped() {
+        // On Linux, POSIX shm objects live in /dev/shm; a 16-byte one stands in for a bad producer.
+        let name = format!("/onehundo-test-undersized-{}", std::process::id());
+        let path = format!("/dev/shm{}", name);
+        std::fs::write(&path, [0u8; 16]).expect("create undersized shm object");
+        let opened = ShmArenaConsumer::open(&name);
+        let _ = std::fs::remove_file(&path);
+        let err = opened.err().expect("an undersized object must be refused");
+        assert!(err.contains("smaller than"), "{err}");
     }
 }
