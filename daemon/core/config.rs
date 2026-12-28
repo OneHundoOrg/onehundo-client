@@ -87,7 +87,7 @@ pub fn default_socket_path() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        return PathBuf::from(r"\\.\pipe\onehundo");
+        PathBuf::from(r"\\.\pipe\onehundo")
     }
     #[cfg(not(windows))]
     {
@@ -118,7 +118,7 @@ pub fn default_config_dir() -> PathBuf {
                 return PathBuf::from(local.trim()).join("OneHundo");
             }
         }
-        return env::temp_dir().join("onehundo-config");
+        env::temp_dir().join("onehundo-config")
     }
     #[cfg(not(windows))]
     {
@@ -152,7 +152,7 @@ pub fn default_data_dir() -> PathBuf {
                 return PathBuf::from(appdata.trim()).join("OneHundo");
             }
         }
-        return env::temp_dir().join("onehundo-data");
+        env::temp_dir().join("onehundo-data")
     }
     #[cfg(not(windows))]
     {

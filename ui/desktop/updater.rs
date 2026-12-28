@@ -10,6 +10,7 @@
 
 use crate::core::autostart::running_appimage;
 use crate::core::config::{default_config_dir, write_secret_file};
+#[cfg(unix)]
 use crate::core::types::sha256_hex;
 use crate::packs::signature::TrustedKeyring;
 use crate::ui::desktop::release_signature::{bundled_release_keys, verify_release};

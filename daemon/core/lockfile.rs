@@ -70,7 +70,7 @@ impl InstanceLock {
             let mut buf = String::new();
             let _ = file.read_to_string(&mut buf);
             let pid = buf.trim().parse::<u32>().ok();
-            return Some(pid);
+            Some(pid)
         }
 
         #[cfg(not(any(unix, windows)))]
@@ -298,12 +298,12 @@ pub fn default_lock_path(socket_path: &Path) -> PathBuf {
         if socket_path == default_socket_path() {
             return crate::core::config::default_data_dir().join("onehundod.lock");
         }
-        return socket_path
+        socket_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .filter(|p| !p.to_string_lossy().starts_with(r"\\.\pipe"))
             .map(|p| p.join("onehundod.lock"))
-            .unwrap_or_else(|| crate::core::config::default_data_dir().join("onehundod.lock"));
+            .unwrap_or_else(|| crate::core::config::default_data_dir().join("onehundod.lock"))
     }
     #[cfg(not(windows))]
     {

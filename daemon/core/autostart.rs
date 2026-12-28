@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub fn default_autostart_file_path() -> PathBuf {
     #[cfg(windows)]
     {
-        return PathBuf::from(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OneHundo");
+        PathBuf::from(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OneHundo")
     }
     #[cfg(not(windows))]
     {
