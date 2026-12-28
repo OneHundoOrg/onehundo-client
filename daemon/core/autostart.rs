@@ -2,24 +2,33 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Returns the standard XDG autostart `.desktop` path (`~/.config/autostart/onehundo.desktop`).
+/// Returns the standard autostart entry path:
+/// - Linux/Unix: `~/.config/autostart/onehundo.desktop`
+/// - Windows: sentinel path representing `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OneHundo`
 pub fn default_autostart_file_path() -> PathBuf {
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg.trim())
-                .join("autostart")
-                .join("onehundo.desktop");
-        }
+    #[cfg(windows)]
+    {
+        return PathBuf::from(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OneHundo");
     }
-    if let Ok(home) = env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home.trim())
-                .join(".config")
-                .join("autostart")
-                .join("onehundo.desktop");
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg.trim())
+                    .join("autostart")
+                    .join("onehundo.desktop");
+            }
         }
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home.trim())
+                    .join(".config")
+                    .join("autostart")
+                    .join("onehundo.desktop");
+            }
+        }
+        PathBuf::from("/tmp/onehundo-autostart.desktop")
     }
-    PathBuf::from("/tmp/onehundo-autostart.desktop")
 }
 
 /// The AppImage file this process runs from, if any. `$APPIMAGE` alone is not enough: it is
@@ -51,6 +60,12 @@ pub fn preferred_launch_executable() -> PathBuf {
 }
 
 pub fn is_autostart_enabled(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        if is_windows_run_key_path(path) {
+            return win_autostart::is_enabled();
+        }
+    }
     let Ok(raw) = fs::read_to_string(path) else {
         return false;
     };
@@ -101,6 +116,12 @@ pub fn set_autostart_enabled(
     exec_path: &Path,
     minimized: bool,
 ) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        if is_windows_run_key_path(path) {
+            return win_autostart::set_enabled(enabled, exec_path, minimized);
+        }
+    }
     if !enabled {
         if path.exists() {
             fs::remove_file(path).map_err(|e| {
@@ -125,6 +146,106 @@ pub fn set_autostart_enabled(
     fs::write(path, contents)
         .map_err(|e| format!("failed writing autostart entry '{}': {}", path.display(), e))?;
     Ok(true)
+}
+
+#[cfg(windows)]
+fn is_windows_run_key_path(path: &Path) -> bool {
+    path.to_string_lossy().starts_with(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run")
+}
+
+#[cfg(windows)]
+mod win_autostart {
+    use std::path::Path;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE_NAME: &str = "OneHundo";
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn is_enabled() -> bool {
+        let key_w = wide(RUN_KEY);
+        let val_w = wide(VALUE_NAME);
+        let mut hkey: HKEY = ptr::null_mut();
+        let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) };
+        if rc != ERROR_SUCCESS {
+            return false;
+        }
+        let mut val_type: u32 = 0;
+        let mut size: u32 = 0;
+        let q = unsafe {
+            RegQueryValueExW(hkey, val_w.as_ptr(), ptr::null(), &mut val_type, ptr::null_mut(), &mut size)
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        q == ERROR_SUCCESS && val_type == REG_SZ && size > 0
+    }
+
+    pub fn set_enabled(enabled: bool, exec_path: &Path, minimized: bool) -> Result<bool, String> {
+        let key_w = wide(RUN_KEY);
+        let val_w = wide(VALUE_NAME);
+        let mut hkey: HKEY = ptr::null_mut();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                key_w.as_ptr(),
+                0,
+                ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                ptr::null(),
+                &mut hkey,
+                ptr::null_mut(),
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(format!("RegCreateKeyExW failed with error {}", rc));
+        }
+        let res = if !enabled {
+            let d = unsafe { RegDeleteValueW(hkey, val_w.as_ptr()) };
+            // Missing value is already disabled (ERROR_FILE_NOT_FOUND == 2).
+            if d == ERROR_SUCCESS || d == 2 {
+                Ok(false)
+            } else {
+                Err(format!("RegDeleteValueW failed with error {}", d))
+            }
+        } else {
+            let mut cmd = format!("\"{}\"", exec_path.display());
+            if minimized {
+                cmd.push_str(" --minimized");
+            }
+            let cmd_w = wide(&cmd);
+            let bytes_len = (cmd_w.len() * std::mem::size_of::<u16>()) as u32;
+            let s = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    val_w.as_ptr(),
+                    0,
+                    REG_SZ,
+                    cmd_w.as_ptr() as *const u8,
+                    bytes_len,
+                )
+            };
+            if s == ERROR_SUCCESS {
+                Ok(true)
+            } else {
+                Err(format!("RegSetValueExW failed with error {}", s))
+            }
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        res
+    }
 }
 
 #[cfg(test)]

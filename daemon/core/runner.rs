@@ -1,6 +1,6 @@
 use crate::core::engine::DaemonEngine;
 use crate::diagnostics::server::start_health_http_server;
-use crate::ipc::unix_socket::start_unix_ipc_server;
+use crate::ipc::start_ipc_server;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -23,6 +23,7 @@ impl DaemonRuntimeHandles {
             let _ = h.join();
         }
         self.engine.notifications.settle(Duration::ZERO);
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.engine.config.socket_path);
     }
 }
@@ -52,7 +53,7 @@ pub fn start_daemon_runtime(
     let mut handles = Vec::new();
 
     let ipc_handle =
-        start_unix_ipc_server(Arc::clone(&engine), &engine.config.socket_path, Arc::clone(&shutdown))?;
+        start_ipc_server(Arc::clone(&engine), &engine.config.socket_path, Arc::clone(&shutdown))?;
     handles.push(ipc_handle);
 
     let health_addr = if health_enabled {

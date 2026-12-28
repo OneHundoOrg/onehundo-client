@@ -57,7 +57,23 @@ impl InstanceLock {
             None
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let mut file = match OpenOptions::new().read(true).open(lock_path) {
+                Ok(f) => f,
+                Err(_) => return None,
+            };
+            if try_lock_windows(&file) {
+                unlock_windows(&file);
+                return None;
+            }
+            let mut buf = String::new();
+            let _ = file.read_to_string(&mut buf);
+            let pid = buf.trim().parse::<u32>().ok();
+            return Some(pid);
+        }
+
+        #[cfg(not(any(unix, windows)))]
         {
             let pid = fs::read_to_string(lock_path)
                 .ok()
@@ -148,7 +164,51 @@ impl InstanceLock {
             })
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lock_path)
+                .map_err(|e| {
+                    LockAcquireError::Io(format!(
+                        "failed opening lockfile '{}': {}",
+                        lock_path.display(),
+                        e
+                    ))
+                })?;
+
+            if !try_lock_windows(&file) {
+                let mut buf = String::new();
+                let _ = file.seek(SeekFrom::Start(0));
+                let _ = file.read_to_string(&mut buf);
+                let pid = buf.trim().parse::<u32>().ok();
+                return Err(LockAcquireError::AlreadyRunning {
+                    path: lock_path.to_path_buf(),
+                    pid,
+                });
+            }
+
+            file.set_len(0).map_err(|e| {
+                LockAcquireError::Io(format!("failed truncating lockfile '{}': {}", lock_path.display(), e))
+            })?;
+            file.seek(SeekFrom::Start(0)).map_err(|e| {
+                LockAcquireError::Io(format!("failed seeking lockfile '{}': {}", lock_path.display(), e))
+            })?;
+            writeln!(file, "{}", std::process::id()).map_err(|e| {
+                LockAcquireError::Io(format!("failed writing PID to lockfile '{}': {}", lock_path.display(), e))
+            })?;
+            let _ = file.flush();
+
+            Ok(Self {
+                path: lock_path.to_path_buf(),
+                _file: file,
+            })
+        }
+
+        #[cfg(not(any(unix, windows)))]
         {
             let mut file = OpenOptions::new()
                 .write(true)
@@ -181,6 +241,37 @@ impl InstanceLock {
     }
 }
 
+#[cfg(windows)]
+fn try_lock_windows(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
+    let mut overlapped = unsafe { std::mem::zeroed() };
+    unsafe {
+        LockFileEx(
+            file.as_raw_handle() as HANDLE,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        ) != 0
+    }
+}
+
+#[cfg(windows)]
+fn unlock_windows(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+    let mut overlapped = unsafe { std::mem::zeroed() };
+    unsafe {
+        UnlockFileEx(file.as_raw_handle() as HANDLE, 0, 1, 0, &mut overlapped);
+    }
+}
+
 #[cfg(unix)]
 fn is_file_at(file: &File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -202,17 +293,32 @@ pub fn default_lock_path(socket_path: &Path) -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    if socket_path == default_socket_path() {
-        if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
-            if !dir.is_empty() {
-                return PathBuf::from(dir).join("onehundod.lock");
-            }
+    #[cfg(windows)]
+    {
+        if socket_path == default_socket_path() {
+            return crate::core::config::default_data_dir().join("onehundod.lock");
         }
-        return PathBuf::from("/tmp/onehundod.lock");
+        return socket_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .filter(|p| !p.to_string_lossy().starts_with(r"\\.\pipe"))
+            .map(|p| p.join("onehundod.lock"))
+            .unwrap_or_else(|| crate::core::config::default_data_dir().join("onehundod.lock"));
     }
-    socket_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("/tmp"))
-        .join("onehundod.lock")
+    #[cfg(not(windows))]
+    {
+        if socket_path == default_socket_path() {
+            if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
+                if !dir.is_empty() {
+                    return PathBuf::from(dir).join("onehundod.lock");
+                }
+            }
+            return PathBuf::from("/tmp/onehundod.lock");
+        }
+        socket_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("/tmp"))
+            .join("onehundod.lock")
+    }
 }

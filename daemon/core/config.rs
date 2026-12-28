@@ -85,12 +85,19 @@ pub fn default_socket_path() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir).join("onehundo.sock");
-        }
+    #[cfg(windows)]
+    {
+        return PathBuf::from(r"\\.\pipe\onehundo");
     }
-    PathBuf::from("/tmp/onehundo.sock")
+    #[cfg(not(windows))]
+    {
+        if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
+            if !dir.is_empty() {
+                return PathBuf::from(dir).join("onehundo.sock");
+            }
+        }
+        PathBuf::from("/tmp/onehundo.sock")
+    }
 }
 
 pub fn default_config_dir() -> PathBuf {
@@ -99,15 +106,32 @@ pub fn default_config_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("onehundo");
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return PathBuf::from(appdata.trim()).join("OneHundo");
+            }
         }
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            if !local.trim().is_empty() {
+                return PathBuf::from(local.trim()).join("OneHundo");
+            }
+        }
+        return env::temp_dir().join("onehundo-config");
     }
-    if let Ok(home) = env::var("HOME") {
-        return PathBuf::from(home).join(".config").join("onehundo");
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("onehundo");
+            }
+        }
+        if let Ok(home) = env::var("HOME") {
+            return PathBuf::from(home).join(".config").join("onehundo");
+        }
+        PathBuf::from("/tmp/onehundo-config")
     }
-    PathBuf::from("/tmp/onehundo-config")
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -116,24 +140,47 @@ pub fn default_data_dir() -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    if let Ok(xdg) = env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("onehundo");
+    #[cfg(windows)]
+    {
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            if !local.trim().is_empty() {
+                return PathBuf::from(local.trim()).join("OneHundo");
+            }
         }
+        if let Ok(appdata) = env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                return PathBuf::from(appdata.trim()).join("OneHundo");
+            }
+        }
+        return env::temp_dir().join("onehundo-data");
     }
-    if let Ok(home) = env::var("HOME") {
-        return PathBuf::from(home).join(".local").join("share").join("onehundo");
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = env::var("XDG_DATA_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("onehundo");
+            }
+        }
+        if let Ok(home) = env::var("HOME") {
+            return PathBuf::from(home).join(".local").join("share").join("onehundo");
+        }
+        PathBuf::from("/tmp/onehundo-data")
     }
-    PathBuf::from("/tmp/onehundo-data")
 }
 
 /// The packs shipped with this executable (in the AppImage too). `$APPDIR` is not asked: another
 /// AppImage may have left it behind, and what is found here is copied to the player's data directory.
 pub fn bundled_packs_dirs() -> Vec<PathBuf> {
-    let beside_exe = env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("../share/onehundo/packs")));
-    beside_exe.into_iter().filter(|d| d.is_dir()).collect()
+    let mut dirs = Vec::new();
+    if let Some(exe_dir) = env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        // Windows / portable layouts place `packs/` beside the executable; Linux AppImage uses `../share/onehundo/packs`.
+        for candidate in [exe_dir.join("../share/onehundo/packs"), exe_dir.join("packs")] {
+            if candidate.is_dir() {
+                dirs.push(candidate);
+            }
+        }
+    }
+    dirs
 }
 
 /// Discovers user packs directory alongside bundled AppImage / executable-relative pack directories.

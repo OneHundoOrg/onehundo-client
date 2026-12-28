@@ -77,3 +77,42 @@ jobs:
             "$validator" pack "$pack"
           done
           echo "Validated ${#packs[@]} packs"
+
+  windows-check:
+    name: Check (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: onehundo-client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: onehundo-client
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OneHundoOrg/onehundo-protocol
+          path: onehundo-protocol
+          persist-credentials: false
+
+      # dtolnay/rust-toolchain publishes no version tags; this pins its master branch.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: onehundo-client
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo check
+        run: cargo check --locked --all-targets
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test (lib)
+        run: cargo test --locked --lib

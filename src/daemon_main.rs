@@ -30,7 +30,21 @@ fn install_signal_handlers() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+unsafe extern "system" fn handle_console_ctrl(_ctrl_type: u32) -> i32 {
+    SIGNAL_STOP.store(true, Ordering::SeqCst);
+    1
+}
+
+#[cfg(windows)]
+fn install_signal_handlers() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    unsafe {
+        SetConsoleCtrlHandler(Some(handle_console_ctrl), 1);
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn install_signal_handlers() {}
 
 fn print_version() {

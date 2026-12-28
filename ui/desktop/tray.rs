@@ -426,7 +426,281 @@ mod linux_tray {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+mod windows_tray {
+    use super::*;
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+        NOTIFYICONDATAW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+        DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
+        RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT,
+        IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN,
+        TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
+        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    };
+
+    const TRAY_UID: u32 = 1;
+    const WM_TRAY_ICON: u32 = WM_APP + 42;
+    const WM_TRAY_UPDATE: u32 = WM_APP + 43;
+
+    const CMD_OPEN: usize = 1001;
+    const CMD_UPDATES: usize = 1002;
+    const CMD_TOGGLE_PAUSE: usize = 1003;
+    const CMD_TOGGLE_AUTOSTART: usize = 1004;
+    const CMD_QUIT: usize = 1005;
+
+    struct TrayContext {
+        model: Mutex<TrayModel>,
+        tx: Sender<TrayCommand>,
+        ctx_holder: Arc<Mutex<Option<egui::Context>>>,
+    }
+
+    static TRAY_CTX: AtomicUsize = AtomicUsize::new(0);
+
+    fn wide_null(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn write_tip(dst: &mut [u16; 128], tip: &str) {
+        dst.fill(0);
+        let units: Vec<u16> = tip.encode_utf16().take(127).collect();
+        dst[..units.len()].copy_from_slice(&units);
+    }
+
+    fn emit(cmd: TrayCommand, ctx: &TrayContext) {
+        let _ = ctx.tx.send(cmd);
+        if let Ok(guard) = ctx.ctx_holder.lock() {
+            if let Some(egui_ctx) = guard.as_ref() {
+                egui_ctx.request_repaint();
+            }
+        }
+    }
+
+    unsafe fn apply_nid(hwnd: HWND, msg: u32, model: &TrayModel) -> bool {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = TRAY_UID;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_TRAY_ICON;
+        nid.hIcon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
+        write_tip(&mut nid.szTip, &model.tooltip_summary());
+        Shell_NotifyIconW(msg, &nid) != 0
+    }
+
+    unsafe fn show_menu(hwnd: HWND, ctx: &TrayContext) {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let (paused, launch_at_login, update_label) = match ctx.model.lock() {
+            Ok(m) => (m.paused, m.launch_at_login, m.update_label.clone()),
+            Err(_) => (false, false, None),
+        };
+        let open_w = wide_null("Open OneHundo");
+        AppendMenuW(menu, MF_STRING, CMD_OPEN, open_w.as_ptr());
+        if let Some(lbl) = update_label {
+            let up_w = wide_null(&lbl);
+            AppendMenuW(menu, MF_STRING, CMD_UPDATES, up_w.as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        let pause_w = wide_null(if paused {
+            "Resume tracking"
+        } else {
+            "Pause tracking"
+        });
+        AppendMenuW(menu, MF_STRING, CMD_TOGGLE_PAUSE, pause_w.as_ptr());
+        let auto_w = wide_null("Launch at login");
+        let auto_flags = MF_STRING | if launch_at_login { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(menu, auto_flags, CMD_TOGGLE_AUTOSTART, auto_w.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        let quit_w = wide_null("Quit OneHundo");
+        AppendMenuW(menu, MF_STRING, CMD_QUIT, quit_w.as_ptr());
+
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            ptr::null(),
+        );
+        DestroyMenu(menu);
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let ptr = TRAY_CTX.load(Ordering::Acquire) as *const TrayContext;
+        if !ptr.is_null() {
+            let ctx = &*ptr;
+            match msg {
+                WM_TRAY_ICON => {
+                    let event = (lparam & 0xFFFF) as u32;
+                    if event == WM_RBUTTONUP {
+                        show_menu(hwnd, ctx);
+                        return 0;
+                    } else if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
+                        emit(TrayCommand::OpenWindow, ctx);
+                        return 0;
+                    }
+                }
+                WM_TRAY_UPDATE => {
+                    if let Ok(m) = ctx.model.lock() {
+                        apply_nid(hwnd, NIM_MODIFY, &m);
+                    }
+                    return 0;
+                }
+                WM_COMMAND => {
+                    let id = wparam & 0xFFFF;
+                    let cmd = match id {
+                        CMD_OPEN => Some(TrayCommand::OpenWindow),
+                        CMD_UPDATES => Some(TrayCommand::OpenUpdates),
+                        CMD_TOGGLE_PAUSE => Some(TrayCommand::TogglePause),
+                        CMD_TOGGLE_AUTOSTART => Some(TrayCommand::ToggleLaunchAtLogin),
+                        CMD_QUIT => Some(TrayCommand::Quit),
+                        _ => None,
+                    };
+                    if let Some(c) = cmd {
+                        emit(c, ctx);
+                    }
+                    return 0;
+                }
+                WM_DESTROY => {
+                    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+                    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+                    nid.hWnd = hwnd;
+                    nid.uID = TRAY_UID;
+                    Shell_NotifyIconW(NIM_DELETE, &nid);
+                    PostQuitMessage(0);
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    pub struct TrayHandle {
+        hwnd: AtomicUsize,
+        shown: Arc<AtomicBool>,
+        ctx: Arc<TrayContext>,
+    }
+
+    impl TrayHandle {
+        pub fn update(&self, model: &TrayModel) {
+            if let Ok(mut guard) = self.ctx.model.lock() {
+                *guard = model.clone();
+            }
+            let hwnd = self.hwnd.load(Ordering::Acquire) as HWND;
+            if !hwnd.is_null() {
+                unsafe {
+                    PostMessageW(hwnd, WM_TRAY_UPDATE, 0, 0);
+                }
+            }
+        }
+
+        pub fn is_shown(&self) -> bool {
+            self.shown.load(Ordering::Acquire)
+        }
+    }
+
+    impl Drop for TrayHandle {
+        fn drop(&mut self) {
+            let hwnd = self.hwnd.swap(0, Ordering::AcqRel) as HWND;
+            if !hwnd.is_null() {
+                unsafe {
+                    DestroyWindow(hwnd);
+                }
+            }
+            TRAY_CTX.store(0, Ordering::Release);
+        }
+    }
+
+    pub fn spawn_platform_tray(
+        model: TrayModel,
+        tx: Sender<TrayCommand>,
+        ctx_holder: Arc<Mutex<Option<egui::Context>>>,
+    ) -> Option<TrayHandle> {
+        let shown = Arc::new(AtomicBool::new(false));
+        let shown_bg = Arc::clone(&shown);
+        let ctx = Arc::new(TrayContext {
+            model: Mutex::new(model.clone()),
+            tx,
+            ctx_holder,
+        });
+        let raw_ctx = Arc::as_ptr(&ctx) as usize;
+        TRAY_CTX.store(raw_ctx, Ordering::Release);
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<usize>();
+        thread::spawn(move || unsafe {
+            let hinst = GetModuleHandleW(ptr::null());
+            let class_name = wide_null("OneHundoTrayWindow");
+            let mut wc: WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(wnd_proc);
+            wc.hInstance = hinst;
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassW(&wc);
+
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                class_name.as_ptr(),
+                0,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                hinst,
+                ptr::null(),
+            );
+            if hwnd.is_null() {
+                let _ = ready_tx.send(0);
+                return;
+            }
+            if apply_nid(hwnd, NIM_ADD, &model) {
+                shown_bg.store(true, Ordering::Release);
+            }
+            let _ = ready_tx.send(hwnd as usize);
+
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+
+        let hwnd = ready_rx.recv().ok()?;
+        if hwnd == 0 {
+            TRAY_CTX.store(0, Ordering::Release);
+            return None;
+        }
+        Some(TrayHandle {
+            hwnd: AtomicUsize::new(hwnd),
+            shown,
+            ctx,
+        })
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod fallback_tray {
     use super::*;
 
@@ -452,7 +726,10 @@ mod fallback_tray {
 #[cfg(target_os = "linux")]
 pub use linux_tray::{spawn_platform_tray, TrayHandle};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+pub use windows_tray::{spawn_platform_tray, TrayHandle};
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub use fallback_tray::{spawn_platform_tray, TrayHandle};
 
 #[cfg(test)]

@@ -97,7 +97,50 @@ pub fn terminate_daemon(pid: u32) -> bool {
     ours && pid > 1 && unsafe { kill(pid, SIGTERM) } == 0
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn terminate_daemon(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+
+    if pid <= 4 {
+        return false;
+    }
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        return false;
+    }
+
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+    let ours = if ok != 0 && len > 0 {
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let name = Path::new(&full)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        matches!(name.as_str(), "onehundod.exe" | "onehundo-desktop.exe")
+    } else {
+        false
+    };
+    let terminated = ours && unsafe { TerminateProcess(handle, 1) } != 0;
+    unsafe {
+        CloseHandle(handle);
+    }
+    terminated
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn terminate_daemon(_pid: u32) -> bool {
     false
 }

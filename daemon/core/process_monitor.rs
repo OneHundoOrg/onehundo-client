@@ -559,7 +559,92 @@ pub fn scan_running_processes() -> Vec<ProcessInfo> {
     out
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn scan_running_processes() -> Vec<ProcessInfo> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let mut out = Vec::new();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return out;
+    }
+
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        loop {
+            let pid = entry.th32ProcessID;
+            if pid > 4 {
+                let name_end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let comm = String::from_utf16_lossy(&entry.szExeFile[..name_end]);
+
+                let mut exe_path: Option<PathBuf> = None;
+                let proc_handle =
+                    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+                if !proc_handle.is_null() {
+                    let mut buf = [0u16; 1024];
+                    let mut len = buf.len() as u32;
+                    if unsafe {
+                        QueryFullProcessImageNameW(proc_handle, 0, buf.as_mut_ptr(), &mut len)
+                    } != 0
+                        && len > 0
+                    {
+                        exe_path = Some(PathBuf::from(String::from_utf16_lossy(
+                            &buf[..len as usize],
+                        )));
+                    }
+                    unsafe {
+                        CloseHandle(proc_handle);
+                    }
+                }
+
+                let exe_name = exe_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .or_else(|| (!comm.is_empty()).then(|| comm.clone()));
+                let sidecar = exe_path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .and_then(read_sidecar);
+
+                out.push(ProcessInfo {
+                    pid,
+                    comm,
+                    exe_name,
+                    exe_path,
+                    cmdline: Vec::new(),
+                    cwd: None,
+                    fd_paths: Vec::new(),
+                    sidecar,
+                });
+            }
+
+            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+
+    unsafe {
+        CloseHandle(snap);
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn scan_running_processes() -> Vec<ProcessInfo> {
     Vec::new()
 }

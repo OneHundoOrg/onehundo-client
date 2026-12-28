@@ -111,6 +111,10 @@ pub struct ShmArenaConsumer {
     ptr: *mut ArenaShmLayout,
     #[cfg(unix)]
     fd: i32,
+    #[cfg(windows)]
+    ptr: *mut ArenaShmLayout,
+    #[cfg(windows)]
+    mapping_handle: usize,
     pub shm_name: String,
     cursor: usize,
     snapshots_consumed: u64,
@@ -212,13 +216,80 @@ impl ShmArenaConsumer {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn open(shm_name: &str) -> Result<Self, String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::Memory::{
+            MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+            MEMORY_MAPPED_VIEW_ADDRESS,
+        };
+
+        if shm_name.is_empty() || shm_name.contains("..") || shm_name.contains('\0') {
+            return Err(format!("invalid Windows shm_name '{}'", shm_name));
+        }
+        // POSIX names start with '/'; strip a leading slash for Windows named file mappings.
+        let win_name = shm_name.trim_start_matches('/');
+        let wide: Vec<u16> = std::ffi::OsStr::new(win_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let size = std::mem::size_of::<ArenaShmLayout>();
+
+        unsafe {
+            let handle: HANDLE = OpenFileMappingW(FILE_MAP_ALL_ACCESS, 0, wide.as_ptr());
+            if handle.is_null() {
+                return Err(format!(
+                    "OpenFileMappingW('{}') failed: {}",
+                    win_name,
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let view: MEMORY_MAPPED_VIEW_ADDRESS =
+                MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, size);
+            if view.Value.is_null() {
+                let err = std::io::Error::last_os_error();
+                CloseHandle(handle);
+                return Err(format!("MapViewOfFile('{}') failed: {}", win_name, err));
+            }
+            let layout = &*(view.Value as *const ArenaShmLayout);
+            if layout.magic != WIRE_MAGIC {
+                let magic = layout.magic;
+                UnmapViewOfFile(view);
+                CloseHandle(handle);
+                return Err(format!("invalid SHM magic 0x{:08x}", magic));
+            }
+            if layout.slot_count as usize != RING_SLOT_COUNT
+                || layout.slot_capacity as usize != RING_SLOT_CAPACITY
+            {
+                UnmapViewOfFile(view);
+                CloseHandle(handle);
+                return Err("SHM ring dimensions mismatch".into());
+            }
+
+            Ok(Self {
+                ptr: view.Value as *mut ArenaShmLayout,
+                mapping_handle: handle as usize,
+                shm_name: shm_name.to_string(),
+                cursor: 0,
+                snapshots_consumed: 0,
+                last_sequence_number: 0,
+                sequence_gaps_detected: 0,
+                producer_frame_gaps_reported: 0,
+                crc_errors: 0,
+                last_poll_latency_us: 0,
+                max_poll_latency_us: 0,
+            })
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub fn open(_shm_name: &str) -> Result<Self, String> {
-        Err("POSIX shm_open arena not supported on non-Unix platforms".into())
+        Err("Shared memory arena not supported on this platform".into())
     }
 
     /// Observe current slot ownership distribution across the ring with Acquire ordering.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub fn slot_occupancy(&self) -> SlotOccupancy {
         let mut occ = SlotOccupancy::default();
         if self.ptr.is_null() {
@@ -237,7 +308,7 @@ impl ShmArenaConsumer {
         occ
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     pub fn slot_occupancy(&self) -> SlotOccupancy {
         SlotOccupancy::default()
     }
@@ -264,7 +335,7 @@ impl ShmArenaConsumer {
     /// Poll for a READY slot, transition READY -> READING via AcqRel CAS,
     /// copy payload safely bounded by `RING_SLOT_CAPACITY`, verify optional CRC32,
     /// and release READING -> FREE.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub fn poll_next_slot(&mut self) -> Option<AcquiredSnapshot> {
         let layout = unsafe { &*self.ptr };
         for i in 0..RING_SLOT_COUNT {
@@ -328,7 +399,7 @@ impl ShmArenaConsumer {
         None
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     pub fn poll_next_slot(&mut self) -> Option<AcquiredSnapshot> {
         None
     }
@@ -348,6 +419,21 @@ impl Drop for ShmArenaConsumer {
             if self.fd >= 0 {
                 posix_ffi::close(self.fd);
                 self.fd = -1;
+            }
+        }
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+            use windows_sys::Win32::System::Memory::{UnmapViewOfFile, MEMORY_MAPPED_VIEW_ADDRESS};
+            if !self.ptr.is_null() {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.ptr as *mut c_void,
+                });
+                self.ptr = ptr::null_mut();
+            }
+            if self.mapping_handle != 0 {
+                CloseHandle(self.mapping_handle as HANDLE);
+                self.mapping_handle = 0;
             }
         }
     }
