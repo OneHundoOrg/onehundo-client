@@ -39,8 +39,8 @@ fn instant_game_active_notification_deduplicates_across_sessions_and_process_pol
 
     let engine = DaemonEngine::initialize(cfg).expect("init engine");
 
-    // Process scanner records last_process_scan_at even when no game is running
-    let _ = engine.poll_running_processes();
+    // Process scanner records last_process_scan_at even when no game is running (isolated: never reads real /proc)
+    let _ = engine.evaluate_detected_processes(&[]);
     let initial_snap = engine.health_snapshot().unwrap();
     assert!(initial_snap.last_process_scan_at.is_some());
     assert!(initial_snap.active_trackings.is_empty());
