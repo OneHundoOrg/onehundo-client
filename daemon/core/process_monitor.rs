@@ -1602,10 +1602,17 @@ mod tests {
         fs::write(root.join(SIDECAR_FILE_NAME), &padded).unwrap();
         assert!(read_sidecar(&root).is_none(), "over 64 KiB is ignored");
 
-        write(r#"{"schema_version":1,"canonical_game_id":"rare.banjo_kazooie","save_dir":"/abs/saves..old"}"#);
+        #[cfg(windows)]
+        let abs_saves = r"C:\abs\saves..old";
+        #[cfg(not(windows))]
+        let abs_saves = "/abs/saves..old";
+        write(&format!(
+            r#"{{"schema_version":1,"canonical_game_id":"rare.banjo_kazooie","save_dir":"{}"}}"#,
+            abs_saves.replace('\\', r"\\")
+        ));
         let hint = read_sidecar(&root).expect("canonical id alone is enough");
         assert_eq!(hint.recomp_game_id, None);
-        assert_eq!(hint.save_dir.as_deref(), Some(Path::new("/abs/saves..old")));
+        assert_eq!(hint.save_dir.as_deref(), Some(Path::new(abs_saves)));
 
         let _ = fs::remove_dir_all(&root);
     }
