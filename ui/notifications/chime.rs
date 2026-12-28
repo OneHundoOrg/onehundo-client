@@ -27,6 +27,7 @@ pub struct Player {
 }
 
 /// The players found on `path` (a `PATH` value), best first.
+#[cfg(unix)]
 pub fn find_players(path: Option<&OsStr>) -> Vec<Player> {
     use std::os::unix::fs::PermissionsExt;
     let dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
@@ -41,6 +42,11 @@ pub fn find_players(path: Option<&OsStr>) -> Vec<Player> {
             Some(Player { program, args })
         })
         .collect()
+}
+
+#[cfg(not(unix))]
+pub fn find_players(_path: Option<&OsStr>) -> Vec<Player> {
+    Vec::new()
 }
 
 /// Plays one sound at a time: unlocks that come together chime once.
@@ -118,6 +124,7 @@ fn run(player: &Player, wav: &Path, timeout: Duration) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     struct TempDir(PathBuf);
@@ -131,6 +138,7 @@ mod tests {
         }
 
         /// A stand-in player: no test ever makes a sound.
+        #[cfg(unix)]
         fn player(&self, name: &str, script: &str) {
             let path = self.0.join(name);
             fs::write(&path, format!("#!/bin/sh\n{}\n", script)).unwrap();
@@ -141,6 +149,7 @@ mod tests {
             find_players(Some(self.0.as_os_str()))
         }
 
+        #[cfg(unix)]
         fn log(&self) -> String {
             fs::read_to_string(self.0.join("log")).unwrap_or_default()
         }
@@ -153,6 +162,7 @@ mod tests {
     }
 
     /// Another test thread's fork can hold a fresh script open for writing for a moment.
+    #[cfg(unix)]
     fn play(dir: &TempDir, timeout: Duration) -> Result<(), String> {
         for _ in 0..50 {
             match play_with_first_working(&dir.players(), Path::new("x.wav"), timeout) {
@@ -194,6 +204,7 @@ mod tests {
         assert!(outstanding.settle(Duration::ZERO));
     }
 
+    #[cfg(unix)]
     #[test]
     fn players_are_tried_in_order_until_one_works() {
         let dir = TempDir::new("order");
@@ -205,6 +216,7 @@ mod tests {
         assert_eq!(dir.log(), "pw-play\npaplay x.wav\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failing_or_stuck_player_is_an_error_and_is_stopped() {
         let dir = TempDir::new("fail");
@@ -216,6 +228,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    #[cfg(unix)]
     #[test]
     fn playing_never_holds_the_caller_and_unlocks_together_chime_once() {
         let dir = TempDir::new("once");

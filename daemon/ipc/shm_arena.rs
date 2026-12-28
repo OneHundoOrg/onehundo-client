@@ -6,8 +6,11 @@ use crate::core::types::LifecycleSignal;
 use crate::ipc::wire::WIRE_MAGIC;
 use crate::packs::deflate::crc32;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_void};
+#[cfg(unix)]
+use std::os::raw::{c_char, c_int};
+use std::os::raw::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;

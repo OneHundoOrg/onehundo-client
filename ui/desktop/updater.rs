@@ -299,15 +299,18 @@ impl Updater {
 
     /// Starts the installed version. Call it last, once this instance has let go of its lock.
     pub fn relaunch(&self) -> Result<(), String> {
-        use std::os::unix::process::CommandExt;
         let target = self
             .target
             .as_ref()
             .ok_or_else(|| "This copy of OneHundo is not an AppImage.".to_string())?;
-        outside_appimage(&mut Command::new(target))
-            .stdin(Stdio::null())
-            .process_group(0)
-            .spawn()
+        let mut cmd = Command::new(target);
+        outside_appimage(&mut cmd).stdin(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        cmd.spawn()
             .map(|_| ())
             .map_err(|e| format!("Could not start the new version: {}", e))
     }
@@ -447,6 +450,7 @@ fn clear_abandoned_downloads(dir: &Path, name: &str) {
     }
 }
 
+#[cfg(unix)]
 fn install_over(target: &Path, release: &Release, feed_url: &str) -> Result<(), String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let at = |what: &str, e: std::io::Error| format!("Could not install the update: {} ({}).", what, e);
@@ -486,6 +490,11 @@ fn install_over(target: &Path, release: &Release, feed_url: &str) -> Result<(), 
     // Best effort: the rename is already done, this only makes it durable sooner.
     let _ = fs::File::open(dir).and_then(|d| d.sync_all());
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn install_over(_target: &Path, _release: &Release, _feed_url: &str) -> Result<(), String> {
+    Err("In-app updates are currently supported only on Linux AppImage builds.".to_string())
 }
 
 fn verify_bytes(bytes: &[u8], release: &Release, feed_url: &str) -> Result<(), String> {

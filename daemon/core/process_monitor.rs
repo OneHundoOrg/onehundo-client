@@ -1,6 +1,7 @@
 use crate::core::config::WatchedObservationDir;
 use crate::packs::manifest::{LoadedPack, MatcherType};
 use crate::packs::matcher::{glob_matches, MatchQuery, PackMatchResult, PackRegistry};
+#[cfg(any(target_os = "linux", test))]
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};

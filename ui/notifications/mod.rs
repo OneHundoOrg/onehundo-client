@@ -5,7 +5,9 @@ use crate::core::config::NotificationSettings;
 use crate::core::types::{now_rfc3339, ProgressionMode, TrustTier, VerificationState};
 use crate::icons::{resolve_source_gated_icon, IconVariant};
 use chime::Chime;
-use notify_rust::{Hint, Notification, NotificationHandle, Timeout, Urgency};
+#[cfg(all(unix, not(target_os = "macos")))]
+use notify_rust::Hint;
+use notify_rust::{Notification, NotificationHandle, Timeout, Urgency};
 use outstanding::Outstanding;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -205,9 +207,12 @@ fn build_notification(
             notif.urgency(Urgency::Normal);
         }
         // With no player of ours, the desktop may have a sound of its own. Never both.
+        #[cfg(all(unix, not(target_os = "macos")))]
         if settings.unlock_sound && !has_player {
             notif.hint(Hint::SoundName("complete".to_string()));
         }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = has_player;
     }
     notif
 }
@@ -642,7 +647,10 @@ impl NotificationManager {
                 let _running = running;
                 if let Some(banner) = banner {
                     held.hold(BANNER_TIME);
+                    #[cfg(all(unix, not(target_os = "macos")))]
                     banner.close();
+                    #[cfg(not(all(unix, not(target_os = "macos"))))]
+                    drop(banner);
                 }
             },
         )
@@ -842,10 +850,12 @@ mod tests {
         build_notification(&event(kind), Some("/icon.png"), settings, has_player)
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn hints(notif: &Notification) -> Vec<Hint> {
         notif.hints.iter().cloned().collect()
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn unlocks_over_fullscreen_are_critical_with_a_timeout() {
         for kind in ["achievement_unlock", "test_notification"] {
@@ -863,6 +873,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn other_notifications_never_cover_the_game_or_sound() {
         for kind in ["game_active", "trust_downgrade", "frame_gap"] {
@@ -872,6 +883,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn the_desktops_sound_stands_in_only_when_no_player_is_found() {
         let named = Hint::SoundName("complete".to_string());

@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use crate::ui::desktop::theme::{
     TRAY_ICON_IDLE_PNG, TRAY_ICON_PAUSED_PNG, TRAY_ICON_SIGNIN_PNG, TRAY_ICON_TRACKING_PNG,
 };
