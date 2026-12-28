@@ -2,6 +2,7 @@ use crate::core::types::ProgressionMode;
 use crate::diagnostics::{GameHealthSnapshot, LibraryGameProgress};
 use crate::ui::desktop::auth::{open_in_browser, start_browser_auth, PendingBrowserAuth};
 use crate::ui::desktop::backend::{BackendActionResult, DesktopBackend};
+use crate::ui::desktop::profile_cache::{format_unlock_date, ProfileSummary};
 use crate::ui::desktop::theme::{
     apply_grid_theme, display_font, empty_state, grid_card, muted_label, primary_button,
     progress_bar, secondary_button, section_heading, semibold_font, status_badge, subtle_button,
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Status,
+    Profile,
     Library,
     Account,
 }
@@ -59,6 +60,11 @@ pub struct OneHundoApp {
     show_manual_key: bool,
     manual_api_key: String,
     launch_at_login: bool,
+
+    // Recent unlocks from GET /v1/profile (cached offline; falls back to local trophy_state)
+    profile_summary: Option<ProfileSummary>,
+    profile_rx: Option<Receiver<Result<ProfileSummary, String>>>,
+    last_profile_fetch: Instant,
 
     test_notification_rx: Option<Receiver<Result<String, String>>>,
 
@@ -153,12 +159,13 @@ impl OneHundoApp {
                 .ok()
         };
 
+        let cached_profile = backend.cached_profile();
         Self {
             backend: Some(backend),
             snapshot,
             snapshot_error: None,
             last_refresh: Instant::now() - Duration::from_secs(10),
-            tab: Tab::Status,
+            tab: Tab::Profile,
             banner: None,
             tray_model,
             tray_rx,
@@ -173,6 +180,9 @@ impl OneHundoApp {
             show_manual_key: false,
             manual_api_key: String::new(),
             launch_at_login,
+            profile_summary: cached_profile,
+            profile_rx: None,
+            last_profile_fetch: Instant::now() - Duration::from_secs(300),
             test_notification_rx: None,
             updater,
             update_thread,
@@ -631,7 +641,7 @@ impl OneHundoApp {
                     }
 
                     match self.tab {
-                        Tab::Status => self.render_status_tab(ui),
+                        Tab::Profile => self.render_profile_tab(ui),
                         Tab::Library => self.render_library_tab(ui),
                         Tab::Account => self.render_account_tab(ui),
                     }
@@ -664,7 +674,7 @@ impl OneHundoApp {
                     ui.add_space(18.0);
 
                     for (tab, label) in [
-                        (Tab::Status, "Status"),
+                        (Tab::Profile, "Profile"),
                         (Tab::Library, "Library"),
                     ] {
                         let active = self.tab == tab;
@@ -899,7 +909,7 @@ impl OneHundoApp {
         });
     }
 
-    fn render_status_tab(&mut self, ui: &mut egui::Ui) {
+    fn render_profile_tab(&mut self, ui: &mut egui::Ui) {
         let snap = self.snapshot.clone();
         let paused = snap.as_ref().map(|s| s.tracking_paused).unwrap_or(false);
         let active_game = snap.as_ref().and_then(Self::active_game_from_snapshot);
@@ -1032,24 +1042,51 @@ impl OneHundoApp {
 
         ui.add_space(14.0);
 
-        // Recent Unlocks
+        // Recent Unlocks (compact: latest 10; live/cached GET /v1/profile with local fallback)
+        if let Some(ref rx) = self.profile_rx {
+            match rx.try_recv() {
+                Ok(Ok(summary)) => {
+                    self.profile_summary = Some(summary);
+                    self.profile_rx = None;
+                }
+                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                    self.profile_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let signed_in = snap.as_ref().map(|s| s.account_signed_in).unwrap_or(false);
+        if signed_in
+            && self.profile_rx.is_none()
+            && self.last_profile_fetch.elapsed() >= Duration::from_secs(120)
+        {
+            if let Some(ref backend) = self.backend {
+                self.last_profile_fetch = Instant::now();
+                let backend = Arc::clone(backend);
+                let snap_clone = snap.clone();
+                let (tx, rx) = mpsc::channel();
+                self.profile_rx = Some(rx);
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(backend.fetch_and_cache_profile(snap_clone.as_ref()));
+                    ctx.request_repaint();
+                });
+            }
+        }
+
         grid_card(ui, None, |ui| {
             ui.set_width(ui.available_width());
             section_heading(ui, "Recent unlocks");
             ui.add_space(10.0);
 
-            let recent = snap
+            let remote_rows = self
+                .profile_summary
                 .as_ref()
-                .map(|s| s.recent_trophies.as_slice())
-                .unwrap_or(&[]);
-            if recent.is_empty() {
-                empty_state(
-                    ui,
-                    "No recent unlocks yet",
-                    "Unlocks will appear here.",
-                );
-            } else {
-                for (idx, item) in recent.iter().take(3).enumerate() {
+                .filter(|p| !p.recent_unlocks.is_empty())
+                .map(|p| p.recent_unlocks.as_slice());
+
+            if let Some(items) = remote_rows {
+                for (idx, item) in items.iter().take(10).enumerate() {
                     if idx > 0 {
                         ui.separator();
                     }
@@ -1058,7 +1095,8 @@ impl OneHundoApp {
                         Vec2::new(row_width, 44.0),
                         egui::Layout::left_to_right(Align::Center),
                         |row| {
-                            let text_width = (row_width - 96.0).max(80.0);
+                            let right_width = 128.0;
+                            let text_width = (row_width - right_width - 12.0).max(80.0);
                             row.allocate_ui_with_layout(
                                 Vec2::new(text_width, 42.0),
                                 egui::Layout::top_down(Align::Min),
@@ -1069,30 +1107,102 @@ impl OneHundoApp {
                                             RichText::new(&item.achievement_title)
                                                 .font(semibold_font(13.0))
                                                 .color(INK),
-                                        ).truncate(),
+                                        )
+                                        .truncate(),
                                     );
                                     text.add_sized(
                                         Vec2::new(text_width, 18.0),
                                         egui::Label::new(
                                             RichText::new(&item.game_title).size(12.0).color(INK_2),
-                                        ).truncate(),
+                                        )
+                                        .truncate(),
                                     );
                                 },
                             );
-                            row.with_layout(egui::Layout::right_to_left(Align::Center), |date| {
-                                let when = item
-                                    .unlocked_at
-                                    .as_deref()
-                                    .map(|s| s.split('T').next().unwrap_or(s))
-                                    .unwrap_or("Local");
-                                date.add_sized(
-                                    Vec2::new(84.0, 18.0),
-                                    egui::Label::new(RichText::new(when).size(11.5).color(INK_3))
-                                        .truncate(),
+                            row.with_layout(egui::Layout::right_to_left(Align::Center), |meta| {
+                                meta.allocate_ui_with_layout(
+                                    Vec2::new(right_width, 40.0),
+                                    egui::Layout::top_down(Align::Max),
+                                    |col| {
+                                        let when = format_unlock_date(item.unlocked_at.as_deref());
+                                        col.add_sized(
+                                            Vec2::new(right_width, 18.0),
+                                            egui::Label::new(
+                                                RichText::new(when).size(11.5).color(INK_3),
+                                            )
+                                            .truncate(),
+                                        );
+                                        col.add_sized(
+                                            Vec2::new(right_width, 18.0),
+                                            egui::Label::new(
+                                                RichText::new(&item.provenance_label)
+                                                    .size(11.5)
+                                                    .color(INK_2),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
                                 );
                             });
                         },
                     );
+                }
+            } else {
+                let recent = snap
+                    .as_ref()
+                    .map(|s| s.recent_trophies.as_slice())
+                    .unwrap_or(&[]);
+                if recent.is_empty() {
+                    empty_state(ui, "No recent unlocks yet", "Unlocks will appear here.");
+                } else {
+                    for (idx, item) in recent.iter().take(10).enumerate() {
+                        if idx > 0 {
+                            ui.separator();
+                        }
+                        let row_width = ui.available_width();
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(row_width, 44.0),
+                            egui::Layout::left_to_right(Align::Center),
+                            |row| {
+                                let right_width = 112.0;
+                                let text_width = (row_width - right_width - 12.0).max(80.0);
+                                row.allocate_ui_with_layout(
+                                    Vec2::new(text_width, 42.0),
+                                    egui::Layout::top_down(Align::Min),
+                                    |text| {
+                                        text.add_sized(
+                                            Vec2::new(text_width, 21.0),
+                                            egui::Label::new(
+                                                RichText::new(&item.achievement_title)
+                                                    .font(semibold_font(13.0))
+                                                    .color(INK),
+                                            )
+                                            .truncate(),
+                                        );
+                                        text.add_sized(
+                                            Vec2::new(text_width, 18.0),
+                                            egui::Label::new(
+                                                RichText::new(&item.game_title)
+                                                    .size(12.0)
+                                                    .color(INK_2),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                row.with_layout(egui::Layout::right_to_left(Align::Center), |date| {
+                                    let when = format_unlock_date(item.unlocked_at.as_deref());
+                                    date.add_sized(
+                                        Vec2::new(right_width, 18.0),
+                                        egui::Label::new(
+                                            RichText::new(when).size(11.5).color(INK_3),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            },
+                        );
+                    }
                 }
             }
         });

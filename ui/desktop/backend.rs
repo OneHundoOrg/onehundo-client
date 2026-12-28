@@ -13,7 +13,9 @@ use crate::core::takeover::{acquire_or_replace, Takeover};
 use crate::core::types::ProgressionMode;
 use crate::diagnostics::GameHealthSnapshot;
 use crate::packs::bundled::refresh_data_packs;
+use crate::core::config::load_credentials;
 use crate::sync::http::http_request;
+use crate::ui::desktop::profile_cache::{fetch_remote, load_cached, save_cached, ProfileSummary};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -424,6 +426,37 @@ impl DesktopBackend {
     pub fn set_launch_at_login(&self, enabled: bool) -> Result<bool, String> {
         let exec = preferred_launch_executable();
         set_autostart_enabled(&self.autostart_path, enabled, &exec, true)
+    }
+
+    pub fn cached_profile(&self) -> Option<ProfileSummary> {
+        let data_dir = match &self.kind {
+            BackendKind::Embedded { engine, .. } => engine.config.data_dir.clone(),
+            BackendKind::Attached { .. } => desktop_default_config().data_dir,
+        };
+        load_cached(&data_dir)
+    }
+
+    pub fn fetch_and_cache_profile(&self, snapshot: Option<&GameHealthSnapshot>) -> Result<ProfileSummary, String> {
+        let (config_dir, data_dir) = match &self.kind {
+            BackendKind::Embedded { engine, .. } => (
+                engine.config.config_dir.clone(),
+                engine.config.data_dir.clone(),
+            ),
+            BackendKind::Attached { config_dir, .. } => (
+                config_dir.clone(),
+                desktop_default_config().data_dir,
+            ),
+        };
+        let creds = load_credentials(&config_dir);
+        let token = creds
+            .api_key
+            .or(creds.device_token)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Not signed in".to_string())?;
+        let url = self.platform_url(snapshot);
+        let summary = fetch_remote(&url, &token)?;
+        let _ = save_cached(&data_dir, &summary);
+        Ok(summary)
     }
 
     pub fn shutdown(&self) {
