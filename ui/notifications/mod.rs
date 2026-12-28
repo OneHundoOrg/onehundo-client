@@ -1014,6 +1014,7 @@ mod tests {
             true,
         );
         assert_eq!(built_psn.icon, psn_icon.to_str().unwrap());
+        #[cfg(all(unix, not(target_os = "macos")))]
         assert!(hints(&built_psn).contains(&Hint::ImagePath(psn_icon.to_str().unwrap().to_string())));
 
         let fallback = NotificationManager::effective_icon_for_event(&recent[2]).unwrap();

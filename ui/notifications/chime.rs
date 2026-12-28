@@ -15,6 +15,7 @@ pub const WAV_FILE: &str = "unlock-chime-v1.wav";
 
 /// PipeWire, then PulseAudio, then ALSA. None gets a notification/event role: Plasma mutes that
 /// stream while a fullscreen window holds notifications back, just when the sound matters most.
+#[cfg(unix)]
 const PLAYERS: [(&str, &[&str]); 3] = [("pw-play", &[]), ("paplay", &[]), ("aplay", &["-q"])];
 
 /// The sound lasts 0.64 s; a player still running after this is stuck on a dead audio service.

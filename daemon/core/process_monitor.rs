@@ -187,6 +187,7 @@ fn current_os_label() -> &'static str {
     std::env::consts::OS
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn is_wrapper_binary(name: &str) -> bool {
     let base = Path::new(name)
         .file_name()
@@ -250,6 +251,7 @@ fn is_ignored_system_binary(name: &str) -> bool {
     )
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn basename_from_arg(arg: &str) -> Option<String> {
     let trimmed = arg.trim().trim_matches('"').trim_matches('\'');
     if trimmed.is_empty() || trimmed.starts_with('-') {
@@ -265,6 +267,7 @@ fn basename_from_arg(arg: &str) -> Option<String> {
 
 /// Resolves the underlying game executable basename from `/proc/<pid>/cmdline` when `exe`
 /// points to a generic wrapper (`AppRun`, Wine/Proton preloader, Steam reaper, `gamemoderun`, etc.).
+#[cfg(any(target_os = "linux", test))]
 fn cmdline_executable_hint_from_parts(parts: &[String], comm: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
@@ -319,6 +322,7 @@ fn normalize_host_path_from_arg(arg: &str, cwd: Option<&Path>) -> Option<PathBuf
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn is_skip_fd_target(p: &Path) -> bool {
     let s = p.to_string_lossy();
     s.starts_with("/dev/")

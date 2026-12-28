@@ -15,7 +15,9 @@ use crate::packs::signature::TrustedKeyring;
 use crate::ui::desktop::release_signature::{bundled_release_keys, verify_release};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(unix)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -426,8 +428,10 @@ fn fetch(url: &str, limit: u64, max_time: Duration) -> Result<Vec<u8>, String> {
 }
 
 /// Removes the half-made download on every way out but a finished install.
+#[cfg(unix)]
 struct TempFile(PathBuf);
 
+#[cfg(unix)]
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -436,6 +440,7 @@ impl Drop for TempFile {
 
 /// Quitting mid-download leaves its partial file behind; the next install removes it, unless the
 /// process that made it is still running.
+#[cfg(unix)]
 fn clear_abandoned_downloads(dir: &Path, name: &str) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = entry.file_name();
@@ -497,6 +502,7 @@ fn install_over(_target: &Path, _release: &Release, _feed_url: &str) -> Result<(
     Err("In-app updates are currently supported only on Linux AppImage builds.".to_string())
 }
 
+#[cfg(unix)]
 fn verify_bytes(bytes: &[u8], release: &Release, feed_url: &str) -> Result<(), String> {
     let refuse = |why: &str| Err(format!("The downloaded update was refused: {}. Nothing was changed.", why));
     // Re-checked at the point of use: an install never trusts a Release it was merely handed.
@@ -518,6 +524,7 @@ fn verify_bytes(bytes: &[u8], release: &Release, feed_url: &str) -> Result<(), S
 
 /// Runs the new file's `--version`: one that can't start here (a libc too old, no FUSE) is never
 /// put in place of one that can.
+#[cfg(unix)]
 fn reported_version(path: &Path) -> Result<String, String> {
     let failed = |e: String| format!("Could not install the update: the new version does not run on this computer ({}).", e);
     let mut attempts = 0;
