@@ -14,7 +14,25 @@ pub fn start_unix_ipc_server(
     shutdown: Arc<AtomicBool>,
 ) -> Result<thread::JoinHandle<()>, String> {
     if let Some(parent) = socket_path.parent() {
-        let _ = fs::create_dir_all(parent);
+        if !parent.as_os_str().is_empty() && parent != Path::new("/tmp") {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!("failed creating IPC socket directory '{}': {}", parent.display(), e)
+            })?;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            extern "C" {
+                fn geteuid() -> u32;
+            }
+            let meta = fs::symlink_metadata(parent).map_err(|e| {
+                format!("failed inspecting IPC socket directory '{}': {}", parent.display(), e)
+            })?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!("IPC socket directory '{}' is not a real directory", parent.display()));
+            }
+            if meta.uid() != unsafe { geteuid() } {
+                return Err(format!("IPC socket directory '{}' is not owned by the current user", parent.display()));
+            }
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
     }
     let _ = fs::remove_file(socket_path);
 

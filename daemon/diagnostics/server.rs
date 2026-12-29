@@ -210,9 +210,14 @@ fn host_allowed(host: &str, bound: SocketAddr) -> bool {
 /// CLI clients (`onehundo-desktop`, curl) send `Host` and no `Origin`, and are unaffected.
 pub fn local_request_allowed(head: &str, bound: SocketAddr) -> Result<(), &'static str> {
     let host = header_value(head, "host").ok_or("missing Host header")?;
-    let (host_name, _) = split_host_port(host).ok_or("malformed Host header")?;
+    let (host_name, host_port) = split_host_port(host).ok_or("malformed Host header")?;
     if !host_allowed(host_name, bound) {
         return Err("Host is not a loopback address");
+    }
+    if let Some(p) = host_port {
+        if p.parse::<u16>().ok() != Some(bound.port()) {
+            return Err("Host port does not match bound port");
+        }
     }
     if let Some(site) = header_value(head, "sec-fetch-site") {
         if site.eq_ignore_ascii_case("cross-site") {
@@ -246,13 +251,36 @@ pub fn start_health_http_server(
         .local_addr()
         .map_err(|e| format!("failed reading health local_addr: {}", e))?;
 
+    let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    const MAX_CONCURRENT_CONNS: usize = 32;
+
     let handle = thread::spawn(move || {
         while !shutdown.load(Ordering::Relaxed) {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((mut stream, _)) => {
+                    if active_conns.load(Ordering::Acquire) >= MAX_CONCURRENT_CONNS {
+                        write_response(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            "application/json; charset=utf-8",
+                            "{\"error\":\"too many concurrent connections\"}",
+                        );
+                        continue;
+                    }
+                    active_conns.fetch_add(1, Ordering::AcqRel);
+                    let conns = Arc::clone(&active_conns);
                     let eng = Arc::clone(&engine);
                     let sd = Arc::clone(&shutdown);
-                    thread::spawn(move || handle_http_conn(stream, eng, sd, local_addr));
+                    thread::spawn(move || {
+                        struct Guard(Arc<std::sync::atomic::AtomicUsize>);
+                        impl Drop for Guard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        let _guard = Guard(conns);
+                        handle_http_conn(stream, eng, sd, local_addr);
+                    });
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(25));
@@ -379,7 +407,17 @@ fn handle_http_conn(
             }
         })
         .unwrap_or(0);
-    while full_body.len() < content_len && full_body.len() < 1024 * 1024 {
+    const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
+    if content_len > MAX_HTTP_BODY_BYTES {
+        write_response(
+            &mut stream,
+            "413 Payload Too Large",
+            "application/json; charset=utf-8",
+            "{\"error\":\"request body exceeds 1 MiB limit\"}",
+        );
+        return;
+    }
+    while full_body.len() < content_len && full_body.len() < MAX_HTTP_BODY_BYTES {
         let mut extra = [0u8; 4096];
         match stream.read(&mut extra) {
             Ok(0) | Err(_) => break,

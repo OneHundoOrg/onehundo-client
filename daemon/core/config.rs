@@ -96,7 +96,11 @@ pub fn default_socket_path() -> PathBuf {
                 return PathBuf::from(dir).join("onehundo.sock");
             }
         }
-        PathBuf::from("/tmp/onehundo.sock")
+        extern "C" {
+            fn geteuid() -> u32;
+        }
+        let uid = unsafe { geteuid() };
+        PathBuf::from(format!("/tmp/onehundo-{}/onehundo.sock", uid))
     }
 }
 

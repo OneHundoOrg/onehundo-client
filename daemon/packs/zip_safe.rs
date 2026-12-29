@@ -89,6 +89,7 @@ pub fn read_and_validate_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
     }
 
     let mut entries = BTreeMap::new();
+    let mut seen_lower = std::collections::BTreeSet::new();
     let mut pos = cd_offset;
     let mut total_uncompressed: usize = 0;
 
@@ -131,9 +132,12 @@ pub fn read_and_validate_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
         }
 
         let is_dir = validate_entry_path(&name)?;
-        if !is_dir && entries.contains_key(&name) {
-            // Two readers could pick different copies; a signature would cover only one.
-            return Err(format!("duplicate archive entry rejected: {}", name));
+        if !is_dir {
+            let lower = name.to_ascii_lowercase();
+            if !seen_lower.insert(lower) {
+                // Two readers (especially case-insensitive filesystems) could pick different copies.
+                return Err(format!("duplicate archive entry rejected: {}", name));
+            }
         }
 
         if uncomp_size > MAX_SINGLE_ENTRY_BYTES {
@@ -149,7 +153,7 @@ pub fn read_and_validate_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
 
         if !is_dir
             && uncomp_size > 0
-            && (comp_size == 0 || uncomp_size / comp_size > MAX_COMPRESSION_RATIO)
+            && (comp_size == 0 || uncomp_size > comp_size.saturating_mul(MAX_COMPRESSION_RATIO))
         {
             return Err(format!(
                 "compression bomb detected on '{}' (declared ratio > {}:1)",
@@ -165,6 +169,19 @@ pub fn read_and_validate_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, 
         }
         let lfh_name_len = read_u16_le(bytes, local_hdr_off + 26)? as usize;
         let lfh_extra_len = read_u16_le(bytes, local_hdr_off + 28)? as usize;
+        let lfh_name_end = local_hdr_off
+            .checked_add(30)
+            .and_then(|v| v.checked_add(lfh_name_len))
+            .ok_or_else(|| "local file header name offset overflow".to_string())?;
+        if lfh_name_end > bytes.len() {
+            return Err(format!("truncated local file header name for '{}'", name));
+        }
+        if &bytes[local_hdr_off + 30..lfh_name_end] != name_bytes {
+            return Err(format!(
+                "ZIP local file header name does not match central directory for '{}'",
+                name
+            ));
+        }
         let data_start = local_hdr_off + 30 + lfh_name_len + lfh_extra_len;
         let data_end = data_start
             .checked_add(comp_size)

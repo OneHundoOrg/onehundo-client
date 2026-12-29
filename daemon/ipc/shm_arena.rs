@@ -96,6 +96,7 @@ mod posix_ffi {
 
     extern "C" {
         pub fn shm_open(name: *const c_char, oflag: c_int, mode: u32) -> c_int;
+        pub fn geteuid() -> u32;
         pub fn mmap(
             addr: *mut c_void,
             len: usize,
@@ -134,8 +135,8 @@ unsafe impl Send for ShmArenaConsumer {}
 impl ShmArenaConsumer {
     #[cfg(unix)]
     pub fn open(shm_name: &str) -> Result<Self, String> {
-        // Validate shm_name starts with '/' and has no traversal
-        if !shm_name.starts_with('/') || shm_name.contains("..") {
+        // Restrict consumer mappings to OneHundo arena objects owned by the current user.
+        if !shm_name.starts_with("/onehundo_arena_") || shm_name.contains("..") {
             return Err(format!("invalid POSIX shm_name '{}'", shm_name));
         }
         let c_name = CString::new(shm_name).map_err(|_| "invalid CString shm_name".to_string())?;
@@ -152,26 +153,37 @@ impl ShmArenaConsumer {
                     std::io::Error::last_os_error()
                 ));
             }
-            // The producer names the object: one smaller than the layout would SIGBUS the daemon
-            // on the first read past its end, so its real size is checked before mapping.
-            let object_len = {
+            // Verify file type, ownership, and real size before mapping so a spoofed or truncated
+            // SHM object cannot be mapped or SIGBUS the daemon.
+            let meta = {
                 use std::os::unix::io::FromRawFd;
                 let file = std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(fd));
-                file.metadata().map(|m| m.len())
+                file.metadata()
             };
-            match object_len {
-                Ok(len) if len >= size as u64 => {}
-                Ok(len) => {
-                    posix_ffi::close(fd);
-                    return Err(format!(
-                        "SHM object '{}' is {} bytes, smaller than the {}-byte arena",
-                        shm_name, len, size
-                    ));
+            let object_len = match meta {
+                Ok(m) => {
+                    use std::os::unix::fs::MetadataExt;
+                    if !m.file_type().is_file() {
+                        posix_ffi::close(fd);
+                        return Err(format!("SHM object '{}' is not a regular file", shm_name));
+                    }
+                    if m.uid() != posix_ffi::geteuid() {
+                        posix_ffi::close(fd);
+                        return Err(format!("SHM object '{}' is not owned by the current user", shm_name));
+                    }
+                    m.len()
                 }
                 Err(e) => {
                     posix_ffi::close(fd);
                     return Err(format!("fstat('{}') failed: {}", shm_name, e));
                 }
+            };
+            if object_len < size as u64 {
+                posix_ffi::close(fd);
+                return Err(format!(
+                    "SHM object '{}' is {} bytes, smaller than the {}-byte arena",
+                    shm_name, object_len, size
+                ));
             }
             let mapped = posix_ffi::mmap(
                 ptr::null_mut(),
@@ -449,12 +461,18 @@ mod tests {
     #[test]
     fn an_object_smaller_than_the_arena_is_refused_not_mapped() {
         // On Linux, POSIX shm objects live in /dev/shm; a 16-byte one stands in for a bad producer.
-        let name = format!("/onehundo-test-undersized-{}", std::process::id());
+        let name = format!("/onehundo_arena_test_undersized_{}", std::process::id());
         let path = format!("/dev/shm{}", name);
         std::fs::write(&path, [0u8; 16]).expect("create undersized shm object");
         let opened = ShmArenaConsumer::open(&name);
         let _ = std::fs::remove_file(&path);
         let err = opened.err().expect("an undersized object must be refused");
         assert!(err.contains("smaller than"), "{err}");
+    }
+
+    #[test]
+    fn shm_names_outside_onehundo_arena_prefix_are_refused() {
+        let err = ShmArenaConsumer::open("/other_process_shm").err().expect("non-onehundo shm name must be refused");
+        assert!(err.contains("invalid POSIX shm_name"), "{err}");
     }
 }
