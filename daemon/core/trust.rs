@@ -129,16 +129,24 @@ pub fn semantic_producer_allowed(pack: Option<&LoadedPack>, producer_id: &str) -
         .is_some_and(|s| s.enabled && s.producer_ids.iter().any(|pid| pid == producer_id))
 }
 
+/// ADR-005 amendment (2026-12-29): the pack enables `profiles.memory`, so a Plane B-only pack
+/// cannot qualify as `TRUSTED` by claiming `MEMORY_ARENA`.
+pub fn memory_profile_allowed(pack: Option<&LoadedPack>) -> bool {
+    pack.and_then(|p| p.manifest.profiles.memory.as_ref())
+        .is_some_and(|m| m.enabled)
+}
+
 /// The daemon rule (§4.2). `session_fair_play_clean` is false for events outside a known session.
-/// `producer_allowed` is `semantic_producer_allowed` for the event's producer; it is required
-/// unless the event is Plane A, and a live event without a plane counts as Plane B (rule 6).
+/// `plane_allowed` is `memory_profile_allowed` for Plane A (`MEMORY_ARENA`) and
+/// `semantic_producer_allowed` for Plane B (`SEMANTIC_EVENT`, or absent plane on pre-ADR-005
+/// events; rule 6).
 pub fn derive_trust_classification(
     event_kind: EventKind,
     evidence_class: EvidenceClass,
     verification_state: VerificationState,
     provenance: &EventProvenance,
     session_fair_play_clean: bool,
-    producer_allowed: bool,
+    plane_allowed: bool,
 ) -> TrustClassification {
     let live = provenance.source_kind == SourceKind::LiveRuntime
         && event_kind != EventKind::ObservationImport
@@ -150,7 +158,11 @@ pub fn derive_trust_classification(
         && provenance.pack_verification == Some(PackVerificationStatus::VerifiedTrustedKey)
         && session_fair_play_clean
         && verification_state != VerificationState::Rejected
-        && (provenance.ingestion_plane == Some(IngestionPlane::MemoryArena) || producer_allowed);
+        && matches!(
+            provenance.ingestion_plane,
+            None | Some(IngestionPlane::SemanticEvent | IngestionPlane::MemoryArena)
+        )
+        && plane_allowed;
     if trusted {
         TrustClassification::Trusted
     } else {
@@ -194,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn plane_b_needs_an_enabled_listed_producer_and_plane_a_does_not() {
+    fn plane_b_needs_an_enabled_listed_producer_and_plane_a_needs_memory_enabled() {
         use PackVerificationStatus::VerifiedTrustedKey;
         let unlock = |p: &EventProvenance, allowed| {
             derive_trust_classification(EventKind::UnlockRequest, EvidenceClass::RuntimeObserved, VerificationState::Verified, p, true, allowed)
@@ -204,8 +216,11 @@ mod tests {
         assert_eq!(unlock(&plane_b, false), TrustClassification::SelfReported, "the plane decides, not evidence_class");
         let no_plane = EventProvenance { ingestion_plane: None, ..plane_b.clone() };
         assert_eq!(unlock(&no_plane, false), TrustClassification::SelfReported, "a missing plane counts as Plane B");
-        let plane_a = EventProvenance { ingestion_plane: Some(IngestionPlane::MemoryArena), ..plane_b };
-        assert_eq!(unlock(&plane_a, false), TrustClassification::Trusted);
+        let plane_a = EventProvenance { ingestion_plane: Some(IngestionPlane::MemoryArena), ..plane_b.clone() };
+        assert_eq!(unlock(&plane_a, true), TrustClassification::Trusted);
+        assert_eq!(unlock(&plane_a, false), TrustClassification::SelfReported, "Plane A requires profiles.memory.enabled");
+        let plane_c = EventProvenance { ingestion_plane: Some(IngestionPlane::ExternalObservation), ..plane_b };
+        assert_eq!(unlock(&plane_c, true), TrustClassification::SelfReported, "Plane C is never TRUSTED");
     }
 
     #[test]

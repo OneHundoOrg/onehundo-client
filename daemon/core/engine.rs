@@ -7,7 +7,7 @@ use crate::core::process_monitor::{
     match_running_processes, scan_running_processes, DetectedProcessMatch, ProcessInfo,
 };
 use crate::core::session::{SessionInfo, SessionManager};
-use crate::core::trust::{semantic_producer_allowed, SourceKind};
+use crate::core::trust::{memory_profile_allowed, semantic_producer_allowed, SourceKind};
 use crate::core::types::{
     now_rfc3339, FairPlayViolation, IngestionPlane, LifecycleSignal, ProgressionMode, TrustTier,
     VerificationState,
@@ -494,7 +494,7 @@ impl DaemonEngine {
         mode: ProgressionMode,
         trust: TrustTier,
     ) -> (SessionInfo, Option<PackMatchResult>) {
-        let (matched, game_title, edition_or_pack, pack_verification, producer_allowed) = {
+        let (matched, game_title, edition_or_pack, pack_verification, producer_allowed, memory_allowed) = {
             let reg = self.packs.lock().unwrap();
             if let Some((pack, r)) = reg.match_pack(&query) {
                 (
@@ -503,9 +503,10 @@ impl DaemonEngine {
                     Some(format_edition_or_pack(pack)),
                     Some(pack.verification.status),
                     semantic_producer_allowed(Some(pack), &producer_id),
+                    memory_profile_allowed(Some(pack)),
                 )
             } else {
-                (None, None, None, None, false)
+                (None, None, None, None, false, false)
             }
         };
         let pack_id = matched.as_ref().map(|m| m.pack_id.clone());
@@ -527,7 +528,7 @@ impl DaemonEngine {
             );
             match sessions.get_mut(&started.session_id) {
                 Some(s) => {
-                    s.set_pack(pack_verification, producer_allowed);
+                    s.set_pack(pack_verification, producer_allowed, memory_allowed);
                     s.clone()
                 }
                 None => started,

@@ -35,6 +35,9 @@ pub struct SessionInfo {
     /// The matched pack enables `profiles.semantic` and lists this producer (ADR-005).
     #[serde(default)]
     pub semantic_producer_allowed: bool,
+    /// The matched pack enables `profiles.memory` (ADR-005 amendment, 2026-12-29).
+    #[serde(default)]
+    pub memory_profile_allowed: bool,
 }
 
 impl SessionInfo {
@@ -46,12 +49,12 @@ impl SessionInfo {
         self.fair_play_violation.is_none()
     }
 
-    /// Live plane + trusted-key pack + no fair-play violation, and for Plane B a producer the pack
-    /// enables and lists (ADR-005). Individual events still need live evidence and a
-    /// non-`REJECTED` state (`core::trust::derive_trust_classification`).
+    /// Live plane + trusted-key pack + no fair-play violation, with `profiles.memory.enabled`
+    /// for Plane A or an enabled listed producer for Plane B (ADR-005). Individual events still
+    /// need live evidence and a non-`REJECTED` state (`core::trust::derive_trust_classification`).
     pub fn refresh_trust_classification(&mut self) {
         let live = match self.ingestion_plane {
-            IngestionPlane::MemoryArena => true,
+            IngestionPlane::MemoryArena => self.memory_profile_allowed,
             IngestionPlane::SemanticEvent => self.semantic_producer_allowed,
             IngestionPlane::ExternalObservation => false,
         };
@@ -65,9 +68,15 @@ impl SessionInfo {
         };
     }
 
-    pub fn set_pack(&mut self, status: Option<PackVerificationStatus>, semantic_producer_allowed: bool) {
+    pub fn set_pack(
+        &mut self,
+        status: Option<PackVerificationStatus>,
+        semantic_producer_allowed: bool,
+        memory_profile_allowed: bool,
+    ) {
         self.pack_verification = status;
         self.semantic_producer_allowed = semantic_producer_allowed;
+        self.memory_profile_allowed = memory_profile_allowed;
         self.refresh_trust_classification();
     }
 }
@@ -122,6 +131,7 @@ impl SessionManager {
             fair_play_violation: None,
             trust_classification: TrustClassification::SelfReported,
             semantic_producer_allowed: false,
+            memory_profile_allowed: false,
         };
         self.sessions.insert(sid, info.clone());
         info

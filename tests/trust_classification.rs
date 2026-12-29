@@ -220,13 +220,13 @@ fn plane_b_event_without_a_session_is_self_reported() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn plane_a_pack(status: PackVerificationStatus) -> LoadedPack {
+fn plane_a_pack_with_memory(status: PackVerificationStatus, memory_enabled: bool) -> LoadedPack {
     let manifest = validate_and_parse_manifest(
         &json!({
             "manifest_version": "0.1.0", "pack_id": "test.trust.planea", "pack_version": "0.1.0",
             "canonical_game_id": "test.trust.planea", "title": "Trust Plane A",
             "matchers": [{"matcher_type": "rom_hash", "value": "feedface"}],
-            "profiles": {"memory": {"enabled": true, "architecture": "mips", "regions": [{"region_name": "ram", "guest_base_address": "0x0", "size_bytes": 64}]}},
+            "profiles": {"memory": {"enabled": memory_enabled, "architecture": "mips", "regions": [{"region_name": "ram", "guest_base_address": "0x0", "size_bytes": 64}]}},
             "achievements": [{"canonical_achievement_id": "flag_set", "title": "Flag", "description": "Set.", "points": 5,
                               "supported_modes": ["STANDARD"], "minimum_trust_tier": "LOCAL"}]
         })
@@ -269,9 +269,10 @@ fn plane_a_pack(status: PackVerificationStatus) -> LoadedPack {
 
 #[test]
 fn live_plane_a_follows_pack_status() {
-    for (status, want) in [
-        (PackVerificationStatus::VerifiedTrustedKey, TrustClassification::Trusted),
-        (PackVerificationStatus::InvalidSignature, TrustClassification::SelfReported),
+    for (status, memory_enabled, want) in [
+        (PackVerificationStatus::VerifiedTrustedKey, true, TrustClassification::Trusted),
+        (PackVerificationStatus::VerifiedTrustedKey, false, TrustClassification::SelfReported),
+        (PackVerificationStatus::InvalidSignature, true, TrustClassification::SelfReported),
     ] {
         let dir = common::temp_test_dir("trust_plane_a");
         let cfg = DaemonConfig {
@@ -282,9 +283,9 @@ fn live_plane_a_follows_pack_status() {
             ..Default::default()
         };
         let engine = DaemonEngine::initialize(cfg).unwrap();
-        engine.packs.lock().unwrap().insert_pack(plane_a_pack(status));
+        engine.packs.lock().unwrap().insert_pack(plane_a_pack_with_memory(status, memory_enabled));
         let sid = "dddddddd-0000-4000-8000-000000000001";
-        engine.start_session(
+        let (session, _) = engine.start_session(
             sid.into(),
             "mupen64".into(),
             "test.trust.planea".into(),
@@ -293,18 +294,25 @@ fn live_plane_a_follows_pack_status() {
             ProgressionMode::Standard,
             TrustTier::Local,
         );
+        assert_eq!(session.memory_profile_allowed, memory_enabled);
+        assert_eq!(session.trust_classification, want, "{:?} memory={}", status, memory_enabled);
         engine.register_plane_a_region(sid, 0, 0);
         let mut ram = vec![0u8; 64];
         engine.handle_plane_a_frame(sid, 1, LifecycleSignal::NormalFrame, 0, &ram).unwrap();
         ram[0] = 1;
         let out = engine.handle_plane_a_frame(sid, 2, LifecycleSignal::NormalFrame, 0, &ram).unwrap();
-        assert_eq!(out.unlocked_achievements, vec!["flag_set"]);
         let rows = outbox(&engine);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].2, want, "{:?}", status);
-        let prov = rows[0].3.as_ref().unwrap();
-        assert_eq!(prov.source_kind, SourceKind::LiveRuntime);
-        assert_eq!(prov.pack_verification, Some(status));
+        if memory_enabled {
+            assert_eq!(out.unlocked_achievements, vec!["flag_set"]);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].2, want, "{:?} memory={}", status, memory_enabled);
+            let prov = rows[0].3.as_ref().unwrap();
+            assert_eq!(prov.source_kind, SourceKind::LiveRuntime);
+            assert_eq!(prov.pack_verification, Some(status));
+        } else {
+            assert!(out.unlocked_achievements.is_empty(), "disabled memory profile does not evaluate rules");
+            assert!(rows.is_empty());
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
@@ -396,7 +404,7 @@ fn protocol_trust_cases_match_the_daemon_rule() {
     let path = common::protocol_root().join("conformance/fixtures/trust/classification-cases.json");
     let fixture: Value = serde_json::from_str(&fs::read_to_string(&path).expect("classification-cases.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
-    assert!(cases.len() >= 28, "ADR-005 and CHEAT_TOGGLE cases present");
+    assert!(cases.len() >= 30, "ADR-005, memory opt-in, and CHEAT_TOGGLE cases present");
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let event_kind = EventKind::from_str_strict(case["event_kind"].as_str().unwrap()).unwrap();
@@ -413,11 +421,16 @@ fn protocol_trust_cases_match_the_daemon_rule() {
             })
         });
         let clean = case["session_fair_play_clean"].as_bool().unwrap() && !violated;
-        // ADR-005: the matched pack enables profiles.semantic and lists the producer.
-        let semantic = &case["pack_semantic"];
-        let producer = &case["producer_id"];
-        let allowed = semantic["enabled"] == true
-            && semantic["producer_ids"].as_array().is_some_and(|ids| ids.contains(producer));
+        // ADR-005 (amended 2026-12-29): Plane A requires profiles.memory.enabled; Plane B (and
+        // missing plane) requires profiles.semantic.enabled with producer_id listed.
+        let allowed = if provenance.ingestion_plane == Some(IngestionPlane::MemoryArena) {
+            case["pack_memory"]["enabled"] == true
+        } else {
+            let semantic = &case["pack_semantic"];
+            let producer = &case["producer_id"];
+            semantic["enabled"] == true
+                && semantic["producer_ids"].as_array().is_some_and(|ids| ids.contains(producer))
+        };
         let got = derive_trust_classification(event_kind, evidence, verification, &provenance, clean, allowed);
         assert_eq!(got.as_str(), case["expected"]["daemon"].as_str().unwrap(), "{}", name);
     }
