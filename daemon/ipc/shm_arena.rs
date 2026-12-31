@@ -141,7 +141,8 @@ pub(crate) fn validate_windows_shm_name(shm_name: &str) -> Result<&str, String> 
         return Err(format!("invalid Windows shm_name '{}'", shm_name));
     }
     let win_name = shm_name.trim_start_matches('/');
-    if !win_name.starts_with("onehundo_arena_") {
+    let base = win_name.strip_prefix(r"Local\").unwrap_or(win_name);
+    if !base.starts_with("onehundo_arena_") {
         return Err(format!("invalid Windows shm_name '{}'", shm_name));
     }
     Ok(win_name)
@@ -511,6 +512,8 @@ mod windows_name_tests {
     fn windows_shm_name_requires_onehundo_arena_prefix() {
         assert_eq!(validate_windows_shm_name("onehundo_arena_abc123").unwrap(), "onehundo_arena_abc123");
         assert_eq!(validate_windows_shm_name("/onehundo_arena_abc123").unwrap(), "onehundo_arena_abc123");
+        assert_eq!(validate_windows_shm_name(r"Local\onehundo_arena_1234").unwrap(), r"Local\onehundo_arena_1234");
+        assert!(validate_windows_shm_name(r"Local\other_process_shm").is_err());
         assert!(validate_windows_shm_name("").is_err());
         assert!(validate_windows_shm_name("other_process_shm").is_err());
         assert!(validate_windows_shm_name("/other_process_shm").is_err());
