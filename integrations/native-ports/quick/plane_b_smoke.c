@@ -10,18 +10,37 @@
  *
  *   plane_b_smoke <canonical_game_id> <producer_id> <achievement_id> [socket]
  *
- * Build (from onehundo-client):
+ * Build (POSIX, from onehundo-client):
  *   gcc -std=c99 -pedantic -Wall -Wextra -Werror -I../onehundo-protocol/include \
  *     -I../onehundo-protocol/reference/c integrations/native-ports/quick/plane_b_smoke.c \
  *     ../onehundo-protocol/reference/c/transport_posix.c -o plane_b_smoke
+ * Build (Windows, MSVC):
+ *   cl /W4 /WX /I..\onehundo-protocol\include /I..\onehundo-protocol\reference\c \
+ *     integrations\native-ports\quick\plane_b_smoke.c \
+ *     ..\onehundo-protocol\reference\c\transport_win32.c advapi32.lib
  */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #define _POSIX_C_SOURCE 200809L
+#include <time.h>
+#endif
 
 #include "onehundo/onehundo.h"
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
+static void sleep_10ms(void) {
+#ifdef _WIN32
+    Sleep(10);
+#else
+    struct timespec wait = {0, 10000000};
+    nanosleep(&wait, NULL);
+#endif
+}
+
+#ifndef _WIN32
 static void session_uuid(char out[37]) {
     unsigned char b[16];
     size_t got = 0;
@@ -44,24 +63,31 @@ static void session_uuid(char out[37]) {
              b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
              b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
 }
+#endif
 
 int main(int argc, char **argv) {
     onehundo_client_config_t cfg;
     onehundo_context_t *ctx = NULL;
     onehundo_diagnostics_t diag;
-    struct timespec wait = {0, 10000000};
-    char sid[37];
     int tries;
+#ifndef _WIN32
+    char sid[37];
+#endif
 
     if (argc < 4 || argc > 5) {
         fprintf(stderr, "usage: %s <canonical_game_id> <producer_id> <achievement_id> [socket]\n", argv[0]);
         return 2;
     }
-    session_uuid(sid);
     onehundo_client_config_init(&cfg);
     cfg.canonical_game_id = argv[1];
     cfg.producer_id = argv[2];
+#ifdef _WIN32
+    /* Let transport_win32.c generate a fresh RFC 4122 UUID v4 via RtlGenRandom. */
+    cfg.session_id = NULL;
+#else
+    session_uuid(sid);
     cfg.session_id = sid;
+#endif
     cfg.ingestion_plane = ONEHUNDO_PLANE_SEMANTIC_EVENT;
     cfg.progression_mode = ONEHUNDO_PROGRESSION_MODE_SPECTATOR;
     cfg.trust_tier = ONEHUNDO_TRUST_TIER_VERIFIED_INTEGRATION;
@@ -81,10 +107,15 @@ int main(int argc, char **argv) {
             (diag.events_emitted > 0 && diag.events_acked >= diag.events_emitted)) {
             break;
         }
-        nanosleep(&wait, NULL);
+        sleep_10ms();
     }
     printf("plane_b_smoke: session=%s mode=SPECTATOR connected=%u emitted=%llu acked=%llu dropped=%llu\n",
-           sid, (unsigned)diag.is_connected, (unsigned long long)diag.events_emitted,
+#ifdef _WIN32
+           "win32-auto",
+#else
+           sid,
+#endif
+           (unsigned)diag.is_connected, (unsigned long long)diag.events_emitted,
            (unsigned long long)diag.events_acked, (unsigned long long)diag.events_dropped);
     (void)onehundo_shutdown(ctx);
     return (diag.is_connected && diag.events_acked >= 1) ? 0 : 1;

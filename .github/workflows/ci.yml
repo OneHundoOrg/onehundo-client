@@ -116,3 +116,38 @@ jobs:
 
       - name: cargo test (lib)
         run: cargo test --locked --lib
+
+      - name: Win32 transport roundtrip (transport_win32.c <-> named_pipe.rs)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --locked --bin onehundod
+          cmake -B ..\onehundo-protocol\build-win32 -S ..\onehundo-protocol -DONEHUNDO_ENABLE_TESTS=ON
+          cmake --build ..\onehundo-protocol\build-win32 --config Release
+          ctest --test-dir ..\onehundo-protocol\build-win32 -C Release --output-on-failure
+
+          # Locate MSVC cl.exe via vswhere and build plane_b_smoke against onehundo_win32.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          $tmp = Join-Path $env:RUNNER_TEMP "onehundo-win32-ci"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $smoke = Join-Path $tmp "plane_b_smoke.exe"
+          cmd /c "`"$vcvars`" && cl /nologo /W4 /WX /I..\onehundo-protocol\include /I..\onehundo-protocol\reference\c integrations\native-ports\quick\plane_b_smoke.c ..\onehundo-protocol\reference\c\transport_win32.c advapi32.lib /Fe:$smoke"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $pipe = "\\.\pipe\onehundo-ci-$PID"
+          $proc = Start-Process -FilePath "target\debug\onehundod.exe" -ArgumentList @(
+            "--offline",
+            "--socket", $pipe,
+            "--lock-file", (Join-Path $tmp "daemon.lock"),
+            "--config-dir", (Join-Path $tmp "config"),
+            "--data-dir", (Join-Path $tmp "data"),
+            "--health-addr", "127.0.0.1:0"
+          ) -PassThru -NoNewWindow
+          try {
+            Start-Sleep -Seconds 2
+            & $smoke "sony.bloodborne" "bbport_pc_x64" "a01" $pipe
+            if ($LASTEXITCODE -ne 0) { throw "plane_b_smoke failed with exit code $LASTEXITCODE" }
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }

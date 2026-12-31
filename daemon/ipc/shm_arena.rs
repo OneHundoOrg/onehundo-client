@@ -132,6 +132,21 @@ pub struct ShmArenaConsumer {
 
 unsafe impl Send for ShmArenaConsumer {}
 
+/// Validate a Windows named file mapping name for the SHM arena consumer.
+/// Accepts POSIX-style leading slashes (stripped before `OpenFileMappingW`) and enforces the
+/// `onehundo_arena_` prefix so arbitrary mappings cannot be opened.
+#[cfg(any(windows, test))]
+pub(crate) fn validate_windows_shm_name(shm_name: &str) -> Result<&str, String> {
+    if shm_name.is_empty() || shm_name.contains("..") || shm_name.contains('\0') {
+        return Err(format!("invalid Windows shm_name '{}'", shm_name));
+    }
+    let win_name = shm_name.trim_start_matches('/');
+    if !win_name.starts_with("onehundo_arena_") {
+        return Err(format!("invalid Windows shm_name '{}'", shm_name));
+    }
+    Ok(win_name)
+}
+
 impl ShmArenaConsumer {
     #[cfg(unix)]
     pub fn open(shm_name: &str) -> Result<Self, String> {
@@ -236,15 +251,11 @@ impl ShmArenaConsumer {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
         use windows_sys::Win32::System::Memory::{
-            MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
-            MEMORY_MAPPED_VIEW_ADDRESS,
+            MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery, FILE_MAP_ALL_ACCESS,
+            MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS,
         };
 
-        if shm_name.is_empty() || shm_name.contains("..") || shm_name.contains('\0') {
-            return Err(format!("invalid Windows shm_name '{}'", shm_name));
-        }
-        // POSIX names start with '/'; strip a leading slash for Windows named file mappings.
-        let win_name = shm_name.trim_start_matches('/');
+        let win_name = validate_windows_shm_name(shm_name)?;
         let wide: Vec<u16> = std::ffi::OsStr::new(win_name)
             .encode_wide()
             .chain(std::iter::once(0))
@@ -266,6 +277,21 @@ impl ShmArenaConsumer {
                 let err = std::io::Error::last_os_error();
                 CloseHandle(handle);
                 return Err(format!("MapViewOfFile('{}') failed: {}", win_name, err));
+            }
+            // Verify mapped region size before casting so a truncated mapping cannot fault.
+            let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            let queried = VirtualQuery(
+                view.Value,
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            );
+            if queried == 0 || mbi.RegionSize < size {
+                UnmapViewOfFile(view);
+                CloseHandle(handle);
+                return Err(format!(
+                    "SHM object '{}' is smaller than the {}-byte arena",
+                    win_name, size
+                ));
             }
             let layout = &*(view.Value as *const ArenaShmLayout);
             if layout.magic != WIRE_MAGIC {
@@ -474,5 +500,21 @@ mod tests {
     fn shm_names_outside_onehundo_arena_prefix_are_refused() {
         let err = ShmArenaConsumer::open("/other_process_shm").err().expect("non-onehundo shm name must be refused");
         assert!(err.contains("invalid POSIX shm_name"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod windows_name_tests {
+    use super::validate_windows_shm_name;
+
+    #[test]
+    fn windows_shm_name_requires_onehundo_arena_prefix() {
+        assert_eq!(validate_windows_shm_name("onehundo_arena_abc123").unwrap(), "onehundo_arena_abc123");
+        assert_eq!(validate_windows_shm_name("/onehundo_arena_abc123").unwrap(), "onehundo_arena_abc123");
+        assert!(validate_windows_shm_name("").is_err());
+        assert!(validate_windows_shm_name("other_process_shm").is_err());
+        assert!(validate_windows_shm_name("/other_process_shm").is_err());
+        assert!(validate_windows_shm_name("onehundo_arena_../bad").is_err());
+        assert!(validate_windows_shm_name("onehundo_arena_bad\0name").is_err());
     }
 }

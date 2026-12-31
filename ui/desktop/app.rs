@@ -982,6 +982,18 @@ impl OneHundoApp {
                 });
                 ui.add_space(8.0);
                 progress_bar(ui, game.unlocked_count, game.total_achievements.max(1), 8.0);
+                if let Some(base) = snap
+                    .as_ref()
+                    .and_then(|s| s.platform_url.as_deref())
+                    .map(str::trim)
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://127.0.0.1"))
+                {
+                    ui.add_space(10.0);
+                    if subtle_button(ui, "Events & packs on OneHundo").clicked() {
+                        let target = format!("{}/community#events", base.trim_end_matches('/'));
+                        let _ = open_in_browser(&target);
+                    }
+                }
             } else {
                 ui.label(
                     RichText::new("No game detected")

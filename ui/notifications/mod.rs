@@ -379,7 +379,19 @@ impl NotificationManager {
             .filter(|t| !t.is_empty())
             .map(str::to_string);
         let heading = format!("🏆 {}", title);
-        let body = description.to_string();
+        let trust_label = if matches!(trust, TrustTier::VerifiedIntegration | TrustTier::Competitive)
+            && verification == VerificationState::Verified
+        {
+            "Verified"
+        } else {
+            "Self-reported"
+        };
+        let trimmed_desc = description.trim();
+        let body = if trimmed_desc.is_empty() {
+            trust_label.to_string()
+        } else {
+            format!("{} · {}", trust_label, trimmed_desc)
+        };
         NotificationEvent {
             timestamp: now_rfc3339(),
             kind: kind.to_string(),
@@ -863,7 +875,7 @@ mod tests {
             assert!(hints(&shown).contains(&Hint::Urgency(Urgency::Critical)), "{kind}");
             assert_eq!(Urgency::Critical as u8, 2);
             assert_eq!(shown.timeout, Timeout::Milliseconds(5000), "{kind}");
-            assert_eq!((shown.appname.as_str(), shown.body.as_str()), ("Bloodborne", "Finish the game"));
+            assert_eq!((shown.appname.as_str(), shown.body.as_str()), ("Bloodborne", "Self-reported · Finish the game"));
 
             let normal = built(kind, false, true, true);
             assert!(hints(&normal).contains(&Hint::Urgency(Urgency::Normal)), "{kind}");
@@ -1059,5 +1071,48 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn unlock_event_body_labels_verified_vs_self_reported() {
+        let verified = NotificationManager::build_unlock_event(
+            "achievement_unlock",
+            "sony.bloodborne",
+            Some("Bloodborne"),
+            "Father Gascoigne",
+            "Defeat Father Gascoigne",
+            ProgressionMode::Standard,
+            TrustTier::VerifiedIntegration,
+            VerificationState::Verified,
+        );
+        assert_eq!(verified.app_name.as_deref(), Some("Bloodborne"));
+        assert_eq!(verified.body, "Verified · Defeat Father Gascoigne");
+        assert!(!verified.body.contains("Self-reported"));
+
+        let self_reported = NotificationManager::build_unlock_event(
+            "achievement_unlock",
+            "nintendo.oot",
+            Some("The Legend of Zelda: Ocarina of Time"),
+            "Deku Tree",
+            "Clear Inside the Deku Tree",
+            ProgressionMode::Standard,
+            TrustTier::Local,
+            VerificationState::Unverified,
+        );
+        assert_eq!(self_reported.body, "Self-reported · Clear Inside the Deku Tree");
+        assert!(!self_reported.body.contains("Verified"));
+        assert!(!self_reported.app_name.as_deref().unwrap_or("").contains("Longshot"));
+
+        let empty_desc = NotificationManager::build_unlock_event(
+            "achievement_unlock",
+            "sony.bloodborne",
+            Some("Bloodborne"),
+            "Hunter",
+            "   ",
+            ProgressionMode::Standard,
+            TrustTier::VerifiedIntegration,
+            VerificationState::Unverified,
+        );
+        assert_eq!(empty_desc.body, "Self-reported");
     }
 }
