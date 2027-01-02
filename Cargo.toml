@@ -31,7 +31,7 @@ rfd = { version = "0.18", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
 notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
-ksni = { version = "0.3", features = ["blocking"] }
+ksni = { version = "0.4", features = ["blocking"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = [
